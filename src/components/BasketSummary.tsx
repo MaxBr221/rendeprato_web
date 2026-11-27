@@ -1,0 +1,171 @@
+import {
+  AlertCircle,
+  CheckCircle2,
+  Flame,
+  Info,
+  ShieldCheck,
+  TrendingUp,
+  Wallet,
+} from 'lucide-react';
+import { GOAL_METADATA, formatBrl, formatCalories, formatDecimal1 } from '../lib/format';
+import type { PlanSimulationResponse } from '../types/api';
+
+interface BasketSummaryProps {
+  result: PlanSimulationResponse;
+}
+
+export function BasketSummary({ result }: BasketSummaryProps) {
+  const goalMeta = GOAL_METADATA[result.goal];
+  const budgetUsagePct =
+    result.weeklyBudgetBrl > 0
+      ? Math.min(100, Math.round((result.estimatedTotalBrl / result.weeklyBudgetBrl) * 100))
+      : 0;
+  const hitProteinTarget = result.estimatedDailyProteinGrams >= result.targetDailyProteinGrams;
+
+  return (
+    <section aria-label="Resumo da cesta simulada" className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-lg font-bold tracking-tight text-stone-900 sm:text-xl">
+            Resumo da sua semana
+          </h2>
+          <p className="text-xs text-stone-600 sm:text-sm">
+            Cesta calculada para{' '}
+            <span className="font-semibold text-stone-900">{goalMeta.label}</span> priorizando
+            custo-benefício nutricional.
+          </p>
+        </div>
+
+        <span
+          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${goalMeta.accentClass}`}
+        >
+          {goalMeta.label}
+        </span>
+      </div>
+
+      {/* Cards de destaque */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {/* Gasto estimado */}
+        <article className="rounded-2xl border border-stone-200 bg-white p-4 shadow-xs">
+          <div className="flex items-center justify-between text-xs font-medium text-stone-500">
+            <span>Gasto estimado</span>
+            <Wallet className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+          </div>
+          <p className="mt-2 text-xl font-extrabold tracking-tight text-stone-900 sm:text-2xl">
+            {formatBrl(result.estimatedTotalBrl)}
+          </p>
+          <p className="mt-1 text-xs text-stone-600">
+            de {formatBrl(result.weeklyBudgetBrl)} ({budgetUsagePct}%)
+          </p>
+          <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-stone-100">
+            <div
+              className="h-full rounded-full bg-emerald-600 transition-all"
+              style={{ width: `${budgetUsagePct}%` }}
+            />
+          </div>
+        </article>
+
+        {/* Saldo restante */}
+        <article className="rounded-2xl border border-stone-200 bg-white p-4 shadow-xs">
+          <div className="flex items-center justify-between text-xs font-medium text-stone-500">
+            <span>Saldo restante</span>
+            <CheckCircle2 className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+          </div>
+          <p className="mt-2 text-xl font-extrabold tracking-tight text-emerald-700 sm:text-2xl">
+            {formatBrl(result.remainingBudgetBrl)}
+          </p>
+          <p className="mt-1 text-xs text-stone-600">
+            Folga dentro do orçamento informado
+          </p>
+        </article>
+
+        {/* Proteína diária */}
+        <article className="rounded-2xl border border-stone-200 bg-white p-4 shadow-xs">
+          <div className="flex items-center justify-between text-xs font-medium text-stone-500">
+            <span>Proteína / dia</span>
+            <TrendingUp
+              className={`h-4 w-4 ${hitProteinTarget ? 'text-emerald-700' : 'text-amber-600'}`}
+              aria-hidden="true"
+            />
+          </div>
+          <p className="mt-2 text-xl font-extrabold tracking-tight text-stone-900 sm:text-2xl">
+            {formatDecimal1(result.estimatedDailyProteinGrams)}g
+          </p>
+          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+            <span className="text-xs text-stone-600">
+              Meta: {result.targetDailyProteinGrams}g/dia
+            </span>
+            <span
+              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                hitProteinTarget
+                  ? 'bg-emerald-100 text-emerald-800'
+                  : 'bg-amber-100 text-amber-900'
+              }`}
+            >
+              {hitProteinTarget ? 'Meta atingida' : 'Abaixo da meta'}
+            </span>
+          </div>
+        </article>
+
+        {/* Calorias diárias */}
+        <article className="rounded-2xl border border-stone-200 bg-white p-4 shadow-xs">
+          <div className="flex items-center justify-between text-xs font-medium text-stone-500">
+            <span>Calorias / dia</span>
+            <Flame className="h-4 w-4 text-amber-600" aria-hidden="true" />
+          </div>
+          <p className="mt-2 text-xl font-extrabold tracking-tight text-stone-900 sm:text-2xl">
+            {formatCalories(result.estimatedDailyCalories)}
+          </p>
+          <p className="mt-1 text-xs text-stone-600">
+            Média diária estimada da cesta
+          </p>
+        </article>
+      </div>
+
+      {/* Notas e Aviso Educativo */}
+      {result.notes.length > 0 && (
+        <div className="space-y-2" aria-label="Observações e aviso educativo">
+          {result.notes.map((note, index) => {
+            const isEducationalNotice =
+              note.toLowerCase().includes('educativo') ||
+              note.toLowerCase().includes('nutricionista');
+
+            if (isEducationalNotice) {
+              return (
+                <div
+                  key={`${index}-${note}`}
+                  className="flex items-start gap-2.5 rounded-2xl border border-stone-200 bg-stone-100/80 px-4 py-3 text-xs leading-relaxed text-stone-700"
+                >
+                  <ShieldCheck
+                    className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700"
+                    aria-hidden="true"
+                  />
+                  <div>
+                    <span className="font-semibold text-stone-900">Aviso educativo: </span>
+                    <span>{note}</span>
+                  </div>
+                </div>
+              );
+            }
+
+            return (
+              <div
+                key={`${index}-${note}`}
+                className="flex items-start gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-relaxed text-amber-950"
+              >
+                <AlertCircle
+                  className="mt-0.5 h-4 w-4 shrink-0 text-amber-700"
+                  aria-hidden="true"
+                />
+                <div className="flex items-start gap-1">
+                  <Info className="sr-only" aria-hidden="true" />
+                  <span>{note}</span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}
