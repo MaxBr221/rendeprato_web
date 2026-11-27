@@ -1,0 +1,29 @@
+# RendePrato
+
+Planejador de compras saudáveis que monta e otimiza refeições e alimentos da semana a partir do orçamento real em Reais da pessoa, guiando a compra presencial no supermercado.
+
+## Language
+
+**Cesta Semanal**:
+Conjunto planejado de alimentos, quantidades, gasto estimado e aporte nutricional diário (proteína e calorias) calculado para cobrir uma semana dentro do orçamento definido.
+_Avoid_: Carrinho salvo, pedido, pacote
+
+**Modo Mercado**:
+Experiência focada na execução presencial da compra da **Cesta Semanal** no supermercado, agrupada por **Setor do Mercado**, permitindo marcar itens colocados no carrinho e ajustar **Preços de Prateleira** com uma mão.
+_Avoid_: Lista simples, tela de checkout
+
+**Setor do Mercado**:
+Corredor ou seção física do supermercado (como Açougue e Ovos, Hortifruti, Laticínios ou Mercearia) usado para agrupar os itens da **Cesta Semanal** na ordem de circulação da compra.
+_Avoid_: Categoria nutricional, departamento
+
+**Preço de Prateleira**:
+Valor unitário real observado pelo usuário na gôndola do supermercado para um alimento, usado para substituir o preço de referência e recalcular a **Cesta Semanal** na hora.
+_Avoid_: Preço override, valor manual
+
+**Restrição Alimentar**:
+Filtro informado pelo usuário que exclui alimentos marcados com a tag correspondente na simulação da **Cesta Semanal** e no catálogo, abrangendo restrições clássicas (`lactose`, `gluten`, `carne`, `ovo`, `peixe`, `amendoim`, `leite`) e filtros nutricionais educativos (`alto_sodio`, `acucar_adicionado`, `alto_indice_glicemico`) sem caráter de prescrição médica.
+_Avoid_: Prescrição médica, diagnóstico clínico
+
+**Perfil Padrão**:
+Conjunto salvo de preferências iniciais de planejamento do usuário (orçamento semanal, objetivo, meta proteica e cada **Restrição Alimentar** combinada) usado para preencher novas simulações automaticamente.
+_Avoid_: Config de sistema, conta fixa

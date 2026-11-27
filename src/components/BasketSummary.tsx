@@ -4,6 +4,7 @@ import {
   Flame,
   Info,
   ShieldCheck,
+  SlidersHorizontal,
   TrendingUp,
   Wallet,
 } from 'lucide-react';
@@ -12,9 +13,10 @@ import type { PlanSimulationResponse } from '../types/api';
 
 interface BasketSummaryProps {
   result: PlanSimulationResponse;
+  onStartNewSimulation?: () => void;
 }
 
-export function BasketSummary({ result }: BasketSummaryProps) {
+export function BasketSummary({ result, onStartNewSimulation }: BasketSummaryProps) {
   const goalMeta = GOAL_METADATA[result.goal];
   const budgetUsagePct =
     result.weeklyBudgetBrl > 0
@@ -36,11 +38,23 @@ export function BasketSummary({ result }: BasketSummaryProps) {
           </p>
         </div>
 
-        <span
-          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${goalMeta.accentClass}`}
-        >
-          {goalMeta.label}
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${goalMeta.accentClass}`}
+          >
+            {goalMeta.label}
+          </span>
+          {onStartNewSimulation && (
+            <button
+              type="button"
+              onClick={onStartNewSimulation}
+              className="inline-flex items-center gap-1.5 rounded-full border border-stone-200 bg-white px-3 py-1 text-xs font-semibold text-stone-700 transition hover:bg-stone-50"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+              Nova simulação
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Cards de destaque */}

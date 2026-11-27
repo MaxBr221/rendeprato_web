@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
@@ -110,6 +110,30 @@ function renderApp() {
   );
 }
 
+function dispatchBeforeInstallPrompt(outcome: 'accepted' | 'dismissed' = 'accepted') {
+  const promptMock = vi.fn(async () => undefined);
+  const event = Object.assign(new Event('beforeinstallprompt', { cancelable: true }), {
+    prompt: promptMock,
+    userChoice: Promise.resolve({ outcome, platform: 'web' }),
+  });
+  act(() => {
+    window.dispatchEvent(event);
+  });
+  return promptMock;
+}
+
+function mockStandaloneMatchMedia(standalone: boolean) {
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    value: vi.fn().mockImplementation((query: string) => ({
+      matches: standalone && query === '(display-mode: standalone)',
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })),
+  });
+}
+
 describe('RendePrato App', () => {
   beforeEach(() => {
     window.localStorage.clear();
@@ -166,8 +190,8 @@ describe('RendePrato App', () => {
     // Verifica resumo + nota educativa + seções do mercado
     expect(screen.getByText(/134,2g/)).toBeInTheDocument();
     expect(screen.getByText(/nao substitui acompanhamento de nutricionista/i)).toBeInTheDocument();
-    expect(screen.getByText('Açougue e Ovos')).toBeInTheDocument();
-    expect(screen.getByText('Mercearia')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Açougue e Ovos' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Mercearia' })).toBeInTheDocument();
 
     // Marca item no carrinho e verifica persistência no localStorage
     const chickenCheckbox = screen.getByRole('checkbox', {
@@ -375,5 +399,525 @@ describe('RendePrato App', () => {
     expect(
       screen.getByText(/weeklyBudgetBrl: O orcamento semanal minimo para simulacao e R\$ 30,00/i)
     ).toBeInTheDocument();
+  });
+
+  it('separates Simular, Mercado, and Catálogo tabs, restores saved basket directly in Mercado on reload, and resets checked items only on new simulation', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      return new Response(JSON.stringify(MOCK_SIMULATION), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    const firstSession = renderApp();
+    const mobileNav = screen.getByRole('navigation', { name: /Navegação móvel/i });
+
+    // Sem Cesta Semanal salva, inicia na aba Simular
+    const simulateTabBtn = within(mobileNav).getByRole('button', { name: /^Simular$/i });
+    const marketTabBtn = within(mobileNav).getByRole('button', { name: /^Mercado/i });
+    expect(simulateTabBtn).toHaveAttribute('aria-current', 'page');
+
+    // Tocar em Mercado sem cesta mostra estado vazio orientativo e volta para Simular em 1 toque
+    await user.click(marketTabBtn);
+    expect(marketTabBtn).toHaveAttribute('aria-current', 'page');
+    await user.click(screen.getByRole('button', { name: /Montar minha cesta semanal/i }));
+    expect(simulateTabBtn).toHaveAttribute('aria-current', 'page');
+
+    // Simular leva automaticamente para a aba Mercado com 2 itens restantes no badge
+    await user.click(screen.getByRole('button', { name: /Montar cesta da semana/i }));
+    await waitFor(() => {
+      expect(marketTabBtn).toHaveAttribute('aria-current', 'page');
+    });
+    expect(within(marketTabBtn).getByText('2')).toBeInTheDocument();
+
+    // Marca 1 item no carrinho -> badge de restantes cai para 1
+    await user.click(
+      screen.getByRole('checkbox', { name: /Marcar Peito de frango sem pele no carrinho/i })
+    );
+    expect(within(marketTabBtn).getByText('1')).toBeInTheDocument();
+
+    // Fecha o app em casa e reabre no supermercado: deve abrir direto na aba Mercado com a cesta restaurada
+    firstSession.unmount();
+    renderApp();
+
+    const reopenedMobileNav = screen.getByRole('navigation', { name: /Navegação móvel/i });
+    const reopenedMarketTabBtn = within(reopenedMobileNav).getByRole('button', {
+      name: /^Mercado/i,
+    });
+    expect(reopenedMarketTabBtn).toHaveAttribute('aria-current', 'page');
+    expect(within(reopenedMarketTabBtn).getByText('1')).toBeInTheDocument();
+    expect(screen.getByText('Resumo da sua semana')).toBeInTheDocument();
+
+    // Recalcular preço no Modo Mercado preserva o item já marcado (continua restando 1)
+    const marketRegion = screen.getByRole('region', {
+      name: /Modo Mercado - Lista de compras por setor/i,
+    });
+    await user.click(
+      within(marketRegion).getAllByRole('button', { name: /Ajustar preço na prateleira/i })[0]
+    );
+    const priceInput = screen.getByLabelText(/Preço da unidade \(1 kg\)/i);
+    await user.clear(priceInput);
+    await user.type(priceInput, '19,50');
+    await user.click(screen.getByRole('button', { name: 'Aplicar preço' }));
+    await user.click(screen.getByRole('button', { name: /Recalcular cesta com novos preços/i }));
+
+    await waitFor(() => {
+      expect(within(reopenedMarketTabBtn).getByText('1')).toBeInTheDocument();
+    });
+
+    // Gerar uma NOVA simulação pela aba Simular limpa os marcados da compra anterior (volta a restar 2)
+    await user.click(within(reopenedMobileNav).getByRole('button', { name: /^Simular$/i }));
+    await user.click(
+      screen.getByRole('button', { name: /Recalcular cesta da semana|Montar cesta da semana/i })
+    );
+
+    await waitFor(() => {
+      expect(reopenedMarketTabBtn).toHaveAttribute('aria-current', 'page');
+      expect(within(reopenedMarketTabBtn).getByText('2')).toBeInTheDocument();
+    });
+  });
+
+  it('supports one-handed row tap to toggle items without triggering price editor and quick-jumps by Setor do Mercado', async () => {
+    const user = userEvent.setup();
+    const scrollIntoViewMock = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify(MOCK_SIMULATION), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+
+    renderApp();
+    await user.click(screen.getByRole('button', { name: /Montar cesta da semana/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('region', { name: /Modo Mercado - Lista de compras por setor/i })
+      ).toBeInTheDocument();
+    });
+
+    // Barra de pílulas por Setor do Mercado mostra setores presentes e restantes por setor
+    const sectorNav = screen.getByRole('navigation', {
+      name: /Atalhos por setor do mercado/i,
+    });
+    const butcherPill = within(sectorNav).getByRole('button', { name: /Açougue e Ovos/i });
+    const groceryPill = within(sectorNav).getByRole('button', { name: /Mercearia/i });
+    expect(within(butcherPill).getByText('1')).toBeInTheDocument();
+    expect(within(groceryPill).getByText('1')).toBeInTheDocument();
+
+    // Tocar na pílula do setor rola até a seção correspondente
+    await user.click(groceryPill);
+    expect(scrollIntoViewMock).toHaveBeenCalled();
+
+    // Tocar diretamente no nome/linha principal do alimento marca o item com uma mão só
+    const chickenCheckbox = screen.getByRole('checkbox', {
+      name: /Marcar Peito de frango sem pele no carrinho/i,
+    });
+    expect(chickenCheckbox).toHaveAttribute('aria-checked', 'false');
+
+    await user.click(screen.getByText('Peito de frango sem pele'));
+    expect(chickenCheckbox).toHaveAttribute('aria-checked', 'true');
+    expect(within(butcherPill).getByText('✓')).toBeInTheDocument();
+
+    // Tocar em "Ajustar preço na prateleira" abre o editor sem desmarcar o item no carrinho
+    const marketRegion = screen.getByRole('region', {
+      name: /Modo Mercado - Lista de compras por setor/i,
+    });
+    await user.click(
+      within(marketRegion).getAllByRole('button', { name: /Ajustar preço na prateleira/i })[0]
+    );
+    expect(screen.getByLabelText(/Preço da unidade \(1 kg\)/i)).toBeInTheDocument();
+    expect(chickenCheckbox).toHaveAttribute('aria-checked', 'true');
+
+    // Se "Ocultar marcados" estiver ativo, tocar na pílula de um setor já concluído reexibe o setor e rola até ele
+    scrollIntoViewMock.mockClear();
+    await user.click(screen.getByRole('button', { name: /Ocultar marcados/i }));
+    expect(screen.queryByRole('heading', { name: 'Açougue e Ovos' })).not.toBeInTheDocument();
+
+    await user.click(butcherPill);
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Açougue e Ovos' })).toBeInTheDocument();
+      expect(scrollIntoViewMock).toHaveBeenCalled();
+    });
+  });
+
+  it('surfaces simulation error clearly instead of failing silently when triggered from Catalog', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/foods/best-protein-value')) {
+        return new Response(JSON.stringify([MOCK_FOODS[1], MOCK_FOODS[0]]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/foods')) {
+        return new Response(JSON.stringify(MOCK_FOODS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return Promise.reject(new TypeError('Failed to fetch'));
+    });
+
+    renderApp();
+
+    await user.click(screen.getByRole('button', { name: /Catálogo & Proteína\/R\$/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Arroz branco tipo 1 cru')).toBeInTheDocument();
+    });
+
+    const customizeButtons = screen.getAllByRole('button', {
+      name: /Personalizar preço/i,
+    });
+    await user.click(customizeButtons[0]);
+
+    const catalogPriceInput = screen.getByLabelText(
+      /Preço personalizado para Peito de frango sem pele/i
+    );
+    await user.clear(catalogPriceInput);
+    await user.type(catalogPriceInput, '19,90');
+    await user.click(screen.getByRole('button', { name: 'Salvar' }));
+
+    await user.click(screen.getByRole('button', { name: /Simular com estes preços/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/API do RendePrato offline ou inacessível/i)
+      ).toBeInTheDocument();
+    });
+  });
+
+  it('triggers native install prompt in one tap on Simular, hides it on Mercado, and remembers dismissal', async () => {
+    const user = userEvent.setup();
+    const firstSession = renderApp();
+
+    // Simula disparo de beforeinstallprompt pelo navegador Android/Chrome
+    const promptMock = dispatchBeforeInstallPrompt('dismissed');
+
+    const installBanner = await screen.findByRole('region', {
+      name: /Instalar aplicativo RendePrato/i,
+    });
+    expect(installBanner).toBeInTheDocument();
+
+    // Na aba Mercado o convite NÃO deve aparecer na área de compras
+    const mobileNav = screen.getByRole('navigation', { name: /Navegação móvel/i });
+    await user.click(within(mobileNav).getByRole('button', { name: /^Mercado/i }));
+    expect(
+      screen.queryByRole('region', { name: /Instalar aplicativo RendePrato/i })
+    ).not.toBeInTheDocument();
+
+    // Volta para Simular e aciona o prompt nativo em 1 toque
+    await user.click(within(mobileNav).getByRole('button', { name: /^Simular$/i }));
+    const activeBanner = screen.getByRole('region', {
+      name: /Instalar aplicativo RendePrato/i,
+    });
+    await user.click(within(activeBanner).getByRole('button', { name: /Instalar app/i }));
+    await waitFor(() => {
+      expect(promptMock).toHaveBeenCalledTimes(1);
+    });
+
+    // Em uma nova abertura antes de instalar, dispensar o convite persiste no localStorage
+    firstSession.unmount();
+    const secondSession = renderApp();
+    dispatchBeforeInstallPrompt('accepted');
+
+    const dismissableBanner = await screen.findByRole('region', {
+      name: /Instalar aplicativo RendePrato/i,
+    });
+    await user.click(
+      within(dismissableBanner).getByRole('button', { name: /Dispensar convite de instalação/i })
+    );
+    expect(
+      screen.queryByRole('region', { name: /Instalar aplicativo RendePrato/i })
+    ).not.toBeInTheDocument();
+
+    // Ao recarregar após dispensar, não volta a aparecer
+    secondSession.unmount();
+    renderApp();
+    dispatchBeforeInstallPrompt('accepted');
+    expect(
+      screen.queryByRole('region', { name: /Instalar aplicativo RendePrato/i })
+    ).not.toBeInTheDocument();
+  });
+
+  it('shows 2-step Safari instructions on iOS and hides all install prompts in standalone mode', () => {
+    const originalUserAgent = navigator.userAgent;
+    const originalMatchMedia = window.matchMedia;
+
+    try {
+      Object.defineProperty(navigator, 'userAgent', {
+        configurable: true,
+        value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15',
+      });
+      mockStandaloneMatchMedia(false);
+
+      const iosSession = renderApp();
+      const iosBanner = screen.getByRole('region', {
+        name: /Instalar aplicativo RendePrato/i,
+      });
+      expect(within(iosBanner).getByText(/Compartilhar/i)).toBeInTheDocument();
+      expect(within(iosBanner).getByText(/Adicionar à Tela de Início/i)).toBeInTheDocument();
+      iosSession.unmount();
+
+      // Em modo standalone (app já instalado), nenhum convite é exibido
+      mockStandaloneMatchMedia(true);
+
+      renderApp();
+      dispatchBeforeInstallPrompt('accepted');
+      expect(
+        screen.queryByRole('region', { name: /Instalar aplicativo RendePrato/i })
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: /Instalar app/i })
+      ).not.toBeInTheDocument();
+    } finally {
+      Object.defineProperty(navigator, 'userAgent', {
+        configurable: true,
+        value: originalUserAgent,
+      });
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        value: originalMatchMedia,
+      });
+    }
+  });
+
+  it('combines classic and educational Restrição Alimentar filters, shows guidance, and sends all excludedTags', async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify(MOCK_SIMULATION), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+
+    renderApp();
+
+    // Verifica grupo dedicado às preferências nutricionais educativas e nota educativa CFN
+    const educationalGroup = screen.getByRole('group', {
+      name: /Preferências nutricionais educativas/i,
+    });
+    expect(
+      screen.getByText(/não substituem orientação de nutricionista/i)
+    ).toBeInTheDocument();
+
+    // Combina 1 restrição clássica + 3 filtros educativos (4 filtros -> dispara alerta preventivo)
+    await user.click(screen.getByRole('button', { name: 'Sem lactose' }));
+    await user.click(within(educationalGroup).getByRole('button', { name: /Baixo sódio/i }));
+    await user.click(
+      within(educationalGroup).getByRole('button', { name: /Sem açúcar adicionado/i })
+    );
+    await user.click(
+      within(educationalGroup).getByRole('button', { name: /Controle glicêmico/i })
+    );
+
+    expect(
+      screen.getByText(/combinação ampla de filtros/i)
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Montar cesta da semana/i }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+    const requestBody = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(requestBody.excludedTags).toEqual([
+      'lactose',
+      'alto_sodio',
+      'acucar_adicionado',
+      'alto_indice_glicemico',
+    ]);
+  });
+
+  it('filters Catálogo by combined Restrição Alimentar tags via ?excludedTags= with defensive fallback and readable labels', async () => {
+    const user = userEvent.setup();
+    const catalogFoods: FoodResponse[] = [
+      ...MOCK_FOODS,
+      {
+        id: 21,
+        name: 'Sardinha em lata drenada',
+        category: 'PROTEINA',
+        marketSection: 'MERCEARIA',
+        unitLabel: 'lata 125g',
+        unitGrams: 125,
+        defaultPriceBrl: 6.9,
+        kcalPer100g: 208,
+        proteinPer100g: 24.6,
+        carbsPer100g: 0,
+        fatPer100g: 11.5,
+        fiberPer100g: 0,
+        proteinPerReal: 4.46,
+        restrictionTags: ['peixe', 'alto_sodio'],
+      },
+      {
+        id: 22,
+        name: 'Iogurte adoçado integral',
+        category: 'PROTEINA',
+        marketSection: 'LATICINIOS',
+        unitLabel: 'pote 170g',
+        unitGrams: 170,
+        defaultPriceBrl: 4.5,
+        kcalPer100g: 95,
+        proteinPer100g: 4.1,
+        carbsPer100g: 13.2,
+        fatPer100g: 2.8,
+        fiberPer100g: 0,
+        proteinPerReal: 1.55,
+        restrictionTags: ['lactose', 'acucar_adicionado'],
+      },
+    ];
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/foods/best-protein-value')) {
+        return new Response(JSON.stringify([MOCK_FOODS[1], MOCK_FOODS[0]]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      // Simula servidor ainda sem BACK-002 devolvendo todos os alimentos mesmo com ?excludedTags=
+      return new Response(JSON.stringify(catalogFoods), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    renderApp();
+
+    // Combina "Sem lactose" + "Baixo sódio" na aba Simular e navega para Catálogo
+    await user.click(screen.getByRole('button', { name: 'Sem lactose' }));
+    const educationalGroup = screen.getByRole('group', {
+      name: /Preferências nutricionais educativas/i,
+    });
+    await user.click(within(educationalGroup).getByRole('button', { name: /Baixo sódio/i }));
+
+    await user.click(screen.getByRole('button', { name: /Catálogo & Proteína\/R\$/i }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining('excludedTags=lactose%2Calto_sodio'),
+        expect.any(Object)
+      );
+    });
+
+    // Fallback defensivo oculta itens incompatíveis com qualquer uma das restrições combinadas
+    expect(screen.queryByText('Sardinha em lata drenada')).not.toBeInTheDocument();
+    expect(screen.queryByText('Iogurte adoçado integral')).not.toBeInTheDocument();
+    expect(screen.getByText('Arroz branco tipo 1 cru')).toBeInTheDocument();
+
+    // Desativar o toggle "Aplicar meus filtros" volta a exibir os itens com rótulos educativos legíveis
+    const filterToggle = screen.getByRole('button', { name: /Aplicar meus filtros/i });
+    expect(filterToggle).toHaveAttribute('aria-pressed', 'true');
+    await user.click(filterToggle);
+
+    await waitFor(() => {
+      expect(screen.getByText('Sardinha em lata drenada')).toBeInTheDocument();
+      expect(screen.getByText('Iogurte adoçado integral')).toBeInTheDocument();
+    });
+    expect(screen.getByText('Alto sódio')).toBeInTheDocument();
+    expect(screen.getByText('Açúcar adicionado')).toBeInTheDocument();
+  });
+
+  it('saves, restores, and clears Perfil Padrão across sessions without overwriting active Cesta Semanal', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify(MOCK_SIMULATION), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+
+    const firstSession = renderApp();
+
+    // Configura orçamento, objetivo, meta proteica e filtros combinados
+    const budgetInput = screen.getByLabelText(/Orçamento semanal/i);
+    await user.clear(budgetInput);
+    await user.type(budgetInput, '180,00');
+    await user.click(screen.getByRole('radio', { name: /Emagrecimento/i }));
+    await user.type(screen.getByLabelText(/Meta diária de proteína/i), '115');
+    await user.click(screen.getByRole('button', { name: 'Sem lactose' }));
+    await user.click(screen.getByRole('button', { name: /Baixo sódio/i }));
+
+    // Salva como Perfil Padrão e valida feedback claro de prontidão para login
+    await user.click(screen.getByRole('button', { name: /Salvar como perfil padrão/i }));
+    expect(
+      screen.getByText(/Perfil padrão salvo no aparelho.*sincronizar/i)
+    ).toBeInTheDocument();
+
+    // Alterar qualquer campo limpa imediatamente o aviso de recém-salvo
+    await user.click(screen.getByRole('radio', { name: /Hipertrofia/i }));
+    expect(
+      screen.queryByText(/Perfil padrão salvo no aparelho/i)
+    ).not.toBeInTheDocument();
+
+    // Reabre sem Cesta Semanal ativa -> formulário inicia pré-preenchido pelo Perfil Padrão salvo
+    firstSession.unmount();
+    const secondSession = renderApp();
+    expect(screen.getByLabelText(/Orçamento semanal/i)).toHaveValue('180,00');
+    expect(screen.getByRole('radio', { name: /Emagrecimento/i })).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
+    expect(screen.getByLabelText(/Meta diária de proteína/i)).toHaveValue(115);
+    expect(screen.getByRole('button', { name: 'Sem lactose' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    expect(screen.getByRole('button', { name: /Baixo sódio/i })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+
+    // Gera uma Cesta Semanal com parâmetros distintos (130,00 / Hipertrofia) e marca item no carrinho
+    const secondBudget = screen.getByLabelText(/Orçamento semanal/i);
+    await user.clear(secondBudget);
+    await user.type(secondBudget, '130,00');
+    await user.click(screen.getByRole('radio', { name: /Hipertrofia/i }));
+    await user.click(screen.getByRole('button', { name: /Montar cesta da semana/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Resumo da sua semana')).toBeInTheDocument();
+    });
+    await user.click(
+      screen.getByRole('checkbox', { name: /Marcar Peito de frango sem pele no carrinho/i })
+    );
+
+    // Reabre havendo Cesta Semanal ativa (130,00 / Hipertrofia) e Perfil Padrão divergente (180,00 / Emagrecimento)
+    secondSession.unmount();
+    const thirdSession = renderApp();
+    const mobileNav = screen.getByRole('navigation', { name: /Navegação móvel/i });
+    expect(within(mobileNav).getByRole('button', { name: /^Mercado/i })).toHaveAttribute(
+      'aria-current',
+      'page'
+    );
+    expect(
+      screen.getByRole('checkbox', { name: /Marcar Peito de frango sem pele no carrinho/i })
+    ).toHaveAttribute('aria-checked', 'true');
+
+    // Na aba Simular, a sessão da cesta ativa (130,00 / Hipertrofia) foi preservada até o usuário clicar em Restaurar perfil padrão
+    await user.click(within(mobileNav).getByRole('button', { name: /^Simular$/i }));
+    expect(screen.getByLabelText(/Orçamento semanal/i)).toHaveValue('130,00');
+    expect(screen.getByRole('radio', { name: /Hipertrofia/i })).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
+
+    await user.click(screen.getByRole('button', { name: /Restaurar perfil padrão/i }));
+    expect(screen.getByLabelText(/Orçamento semanal/i)).toHaveValue('180,00');
+    expect(screen.getByRole('radio', { name: /Emagrecimento/i })).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
+
+    // Remove o Perfil Padrão salvo
+    await user.click(screen.getByRole('button', { name: /Remover perfil padrão/i }));
+    expect(
+      screen.queryByRole('button', { name: /Remover perfil padrão/i })
+    ).not.toBeInTheDocument();
+
+    thirdSession.unmount();
   });
 });

@@ -5,6 +5,7 @@ import type {
   PlanSimulationResponse,
   ProblemDetail,
 } from '../types/api';
+import { normalizeExclusionTags } from './format';
 
 const DEFAULT_API_BASE_URL = 'http://localhost:8080';
 
@@ -104,9 +105,17 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const rendePratoApi = {
-  listFoods(category?: FoodCategory): Promise<FoodResponse[]> {
-    const query = category ? `?category=${encodeURIComponent(category)}` : '';
-    return requestJson<FoodResponse[]>(`/api/v1/foods${query}`);
+  listFoods(category?: FoodCategory, excludedTags?: string[]): Promise<FoodResponse[]> {
+    const params = new URLSearchParams();
+    if (category) {
+      params.set('category', category);
+    }
+    const normalizedTags = normalizeExclusionTags(excludedTags);
+    if (normalizedTags.length > 0) {
+      params.set('excludedTags', normalizedTags.join(','));
+    }
+    const query = params.toString();
+    return requestJson<FoodResponse[]>(`/api/v1/foods${query ? `?${query}` : ''}`);
   },
 
   bestProteinValue(): Promise<FoodResponse[]> {

@@ -99,6 +99,28 @@ export const RESTRICTION_TAG_OPTIONS: Array<{ tag: string; label: string }> = [
   { tag: 'leite', label: 'Sem leite' },
 ];
 
+export const EDUCATIONAL_FILTER_OPTIONS: Array<{
+  tag: string;
+  label: string;
+  description: string;
+}> = [
+  {
+    tag: 'alto_sodio',
+    label: 'Baixo sódio',
+    description: 'Evita conservas, queijos salgados e embutidos ricos em sódio',
+  },
+  {
+    tag: 'acucar_adicionado',
+    label: 'Sem açúcar adicionado',
+    description: 'Evita alimentos adoçados na simulação',
+  },
+  {
+    tag: 'alto_indice_glicemico',
+    label: 'Controle glicêmico',
+    description: 'Prioriza integrais e fibras frente a farinhas e amidos refinados',
+  },
+];
+
 export const RESTRICTION_TAG_LABELS: Record<string, string> = {
   lactose: 'Lactose',
   gluten: 'Glúten',
@@ -107,6 +129,9 @@ export const RESTRICTION_TAG_LABELS: Record<string, string> = {
   peixe: 'Peixe',
   amendoim: 'Amendoim',
   leite: 'Leite',
+  alto_sodio: 'Alto sódio',
+  acucar_adicionado: 'Açúcar adicionado',
+  alto_indice_glicemico: 'Alto índice glicêmico',
 };
 
 const SECTION_DISPLAY_MAP: Record<string, { label: string; order: number }> = {
@@ -140,4 +165,20 @@ export function calculateProteinPerReal(
   }
   const proteinInUnit = (proteinPer100g * unitGrams) / 100;
   return Math.round((proteinInUnit / priceBrl) * 100) / 100;
+}
+
+export function normalizeExclusionTags(tags?: readonly string[]): string[] {
+  if (!tags || tags.length === 0) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const tag of tags) {
+    const clean = tag.trim().toLowerCase();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      normalized.push(clean);
+    }
+  }
+  return normalized;
 }

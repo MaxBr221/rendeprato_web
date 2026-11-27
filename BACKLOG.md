@@ -16,8 +16,8 @@ Para executar qualquer item seguindo todo o pipeline de engenharia (`setup-matt-
 | ID | Status | Título | Descrição / Entrega | Depende da API |
 | :--- | :--- | :--- | :--- | :--- |
 | `FRONT-001` | `pendente` | Autenticação, Sessão JWT e Fluxo "Testar Antes de Logar" | Telas de login/cadastro/recuperação de senha e gerenciamento de token; visitante simula 1 cesta sem login e só é convidado a entrar na hora de salvar semana ou preços. | `BACK-003` |
-| `FRONT-002` | `pendente` | PWA Mobile-First e Navegação para Uso no Mercado | Configurar `manifest.webmanifest`, ícones, instalação como app no celular e barra inferior ergonômica para uso rápido com uma mão no supermercado. | — |
-| `FRONT-003` | `pendente` | Filtros Clínicos Ampliados e Perfil Padrão | Atualizar `SimulatorForm` com filtros claros para baixo sódio/açúcar, restrições combinadas e salvamento das preferências no perfil autenticado. | `BACK-002`, `BACK-003` |
+| `FRONT-002` | `concluido` | PWA Mobile-First e Navegação para Uso no Mercado | Configurar `manifest.webmanifest`, ícones, instalação como app no celular e barra inferior ergonômica para uso rápido com uma mão no supermercado. | — |
+| `FRONT-003` | `concluido` | Filtros Clínicos Ampliados e Perfil Padrão | Atualizar `SimulatorForm` com filtros claros para baixo sódio/açúcar, restrições combinadas e salvamento das preferências no perfil autenticado. | `BACK-002`, `BACK-003` |
 | `FRONT-004` | `pendente` | Troca Econômica em 1 Clique na Lista | Botão "Trocar por opção mais barata" em cada item da cesta, exibindo opções equivalentes, economia em R$ e variação nutricional antes/depois da troca. | `BACK-006` |
 | `FRONT-005` | `pendente` | Tela/Drawer de Despensa ("O que já tenho em casa") | Interface simples para marcar alimentos que já estão em casa e descontar da simulação antes de gerar a lista de compras. | `BACK-005` |
 | `FRONT-006` | `pendente` | Visualização de Cardápio Semanal & Roteiro de Marmitas | Nova aba/visão exibindo as refeições organizadas por dia ou lote de preparo (marmitas), receitas práticas e ingredientes vinculados à cesta comprada. | `BACK-008` |

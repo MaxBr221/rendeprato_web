@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   ArrowRight,
   Award,
   Check,
+  Filter,
   Pencil,
   RotateCcw,
   Tag,
@@ -18,12 +19,14 @@ import {
   formatDecimal1,
   formatMarketSection,
   formatPriceForInput,
+  normalizeExclusionTags,
   parseBrlInput,
 } from '../lib/format';
 import type { FoodCategory, FoodResponse } from '../types/api';
 import { ApiErrorAlert, LoadingCardsSkeleton } from './ApiFeedback';
 
 interface CatalogSectionProps {
+  excludedTags?: string[];
   customPricesBrl: Record<number, number>;
   onSetCustomPrice: (foodId: number, price: number) => void;
   onRemoveCustomPrice: (foodId: number) => void;
@@ -31,6 +34,7 @@ interface CatalogSectionProps {
 }
 
 export function CatalogSection({
+  excludedTags = [],
   customPricesBrl,
   onSetCustomPrice,
   onRemoveCustomPrice,
@@ -39,13 +43,33 @@ export function CatalogSection({
   const [selectedCategory, setSelectedCategory] = useState<FoodCategory | undefined>(
     undefined
   );
+  const [applyUserFilters, setApplyUserFilters] = useState(true);
   const [showAllRanking, setShowAllRanking] = useState(false);
   const [editingFoodId, setEditingFoodId] = useState<number | null>(null);
   const [priceDraft, setPriceDraft] = useState('');
   const [priceError, setPriceError] = useState<string | null>(null);
 
+  const activeExcludedTags = useMemo(
+    () => (applyUserFilters ? excludedTags : []),
+    [applyUserFilters, excludedTags]
+  );
+
   const rankingQuery = useBestProteinValueQuery();
-  const foodsQuery = useFoodsQuery(selectedCategory);
+  const foodsQuery = useFoodsQuery(selectedCategory, activeExcludedTags);
+
+  const visibleFoods = useMemo(() => {
+    const rawFoods = foodsQuery.data ?? [];
+    const excludedSet = new Set(normalizeExclusionTags(activeExcludedTags));
+    if (excludedSet.size === 0) {
+      return rawFoods;
+    }
+    return rawFoods.filter(
+      (food) =>
+        !normalizeExclusionTags(food.restrictionTags).some((tag) =>
+          excludedSet.has(tag)
+        )
+    );
+  }, [foodsQuery.data, activeExcludedTags]);
 
   const customPricesCount = Object.keys(customPricesBrl).length;
 
@@ -193,42 +217,60 @@ export function CatalogSection({
           </p>
         </div>
 
-        {/* Filtro de categoria */}
-        <div
-          className="flex flex-wrap gap-2"
-          role="group"
-          aria-label="Filtrar alimentos por categoria"
-        >
-          <button
-            type="button"
-            aria-pressed={selectedCategory === undefined}
-            onClick={() => setSelectedCategory(undefined)}
-            className={`rounded-full border px-3.5 py-1.5 text-xs font-semibold transition ${
-              selectedCategory === undefined
-                ? 'border-emerald-700 bg-emerald-700 text-white shadow-xs'
-                : 'border-stone-200 bg-white text-stone-700 hover:bg-stone-50'
-            }`}
+        {/* Filtro de categoria e restrições do perfil */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div
+            className="flex flex-wrap gap-2"
+            role="group"
+            aria-label="Filtrar alimentos por categoria"
           >
-            Todos
-          </button>
-          {CATEGORY_ORDER.map((category) => {
-            const active = selectedCategory === category;
-            return (
-              <button
-                key={category}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setSelectedCategory(category)}
-                className={`rounded-full border px-3.5 py-1.5 text-xs font-semibold transition ${
-                  active
-                    ? 'border-emerald-700 bg-emerald-700 text-white shadow-xs'
-                    : 'border-stone-200 bg-white text-stone-700 hover:bg-stone-50'
-                }`}
-              >
-                {CATEGORY_LABELS[category]}
-              </button>
-            );
-          })}
+            <button
+              type="button"
+              aria-pressed={selectedCategory === undefined}
+              onClick={() => setSelectedCategory(undefined)}
+              className={`rounded-full border px-3.5 py-1.5 text-xs font-semibold transition ${
+                selectedCategory === undefined
+                  ? 'border-emerald-700 bg-emerald-700 text-white shadow-xs'
+                  : 'border-stone-200 bg-white text-stone-700 hover:bg-stone-50'
+              }`}
+            >
+              Todos
+            </button>
+            {CATEGORY_ORDER.map((category) => {
+              const active = selectedCategory === category;
+              return (
+                <button
+                  key={category}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setSelectedCategory(category)}
+                  className={`rounded-full border px-3.5 py-1.5 text-xs font-semibold transition ${
+                    active
+                      ? 'border-emerald-700 bg-emerald-700 text-white shadow-xs'
+                      : 'border-stone-200 bg-white text-stone-700 hover:bg-stone-50'
+                  }`}
+                >
+                  {CATEGORY_LABELS[category]}
+                </button>
+              );
+            })}
+          </div>
+
+          {excludedTags.length > 0 && (
+            <button
+              type="button"
+              aria-pressed={applyUserFilters}
+              onClick={() => setApplyUserFilters((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition ${
+                applyUserFilters
+                  ? 'border-emerald-700 bg-emerald-50 text-emerald-900'
+                  : 'border-stone-200 bg-white text-stone-600 hover:bg-stone-50'
+              }`}
+            >
+              <Filter className="h-3.5 w-3.5" aria-hidden="true" />
+              Aplicar meus filtros ({excludedTags.length})
+            </button>
+          )}
         </div>
 
         {foodsQuery.isLoading && <LoadingCardsSkeleton count={6} />}
@@ -241,15 +283,15 @@ export function CatalogSection({
           />
         )}
 
-        {foodsQuery.isSuccess && foodsQuery.data.length === 0 && (
+        {foodsQuery.isSuccess && visibleFoods.length === 0 && (
           <div className="rounded-2xl border border-stone-200 bg-white p-6 text-center text-sm text-stone-600">
-            Nenhum alimento encontrado nesta categoria.
+            Nenhum alimento encontrado para os filtros selecionados.
           </div>
         )}
 
-        {foodsQuery.isSuccess && foodsQuery.data.length > 0 && (
+        {foodsQuery.isSuccess && visibleFoods.length > 0 && (
           <div className="grid gap-3 md:grid-cols-2">
-            {foodsQuery.data.map((food) => {
+            {visibleFoods.map((food) => {
               const customPrice = customPricesBrl[food.id];
               const activePrice = customPrice ?? food.defaultPriceBrl;
               const effectiveProteinPerReal =

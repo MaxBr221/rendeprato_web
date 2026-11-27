@@ -20,7 +20,7 @@ Orquestra a execução de **exatamente um item do backlog por vez** (ex.: `/run 
 
 1. **Um único item por invocação:** nunca execute mais de um `<ID>` do backlog na mesma chamada. Ao concluir o `<ID>` atual, pare e aguarde o próximo comando `/run <OUTRO-ID>`.
 2. **Nenhuma skill pode ser pulada:** todas as etapas abaixo são obrigatórias para o `<ID>` selecionado.
-3. **Respeite as pausas de alinhamento:** aguarde a resposta/aprovação do usuário nas etapas interativas (`setup-matt-pocock-skills`, rodadas de `grilling`, confirmação de *seams* do `to-spec` e aprovação de fatias do `to-tickets`).
+3. **Respeite as pausas de alinhamento usando opções clicáveis (`ask_question`):** sempre que precisar fazer perguntas ao usuário (`setup-matt-pocock-skills`, rodadas de `grilling`, confirmação de *seams* do `to-spec`, aprovação de fatias do `to-tickets` ou escolha entre `implement` e `implement-spec`), utilize a ferramenta `ask_question` oferecendo alternativas claras de **Sim (Recomendado)** e **Não** (a UI já adiciona o campo aberto logo abaixo de cada pergunta caso o usuário queira escrever algo customizado, evitando que ele precise digitar manualmente).
 
 ---
 

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Apple,
   Beef,
@@ -46,6 +46,15 @@ function arePriceMapsEqual(a: Record<number, number>, b: Record<number, number>)
   return keysA.every((key) => a[Number(key)] === b[Number(key)]);
 }
 
+function getSectionDomId(sectionLabel: string): string {
+  return `setor-${sectionLabel
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')}`;
+}
+
 function SectionIcon({ section }: { section: string }) {
   const normalized = formatMarketSection(section);
   switch (normalized) {
@@ -76,6 +85,7 @@ export function MarketModeList({
   const [priceDraft, setPriceDraft] = useState('');
   const [priceDraftError, setPriceDraftError] = useState<string | null>(null);
   const [hideChecked, setHideChecked] = useState(false);
+  const [pendingScrollDomId, setPendingScrollDomId] = useState<string | null>(null);
 
   const checkedSet = useMemo(() => new Set(checkedFoodIds), [checkedFoodIds]);
 
@@ -92,12 +102,14 @@ export function MarketModeList({
     return Array.from(groups.entries())
       .map(([sectionLabel, sectionItems]) => ({
         sectionLabel,
+        domId: getSectionDomId(sectionLabel),
         order: getMarketSectionOrder(sectionLabel),
         items: sectionItems,
+        remainingCount: sectionItems.filter((item) => !checkedSet.has(item.foodId)).length,
         subtotalBrl: sectionItems.reduce((sum, item) => sum + item.totalPriceBrl, 0),
       }))
       .sort((a, b) => a.order - b.order || a.sectionLabel.localeCompare(b.sectionLabel));
-  }, [items]);
+  }, [items, checkedSet]);
 
   const checkedInBasketCount = items.filter((item) => checkedSet.has(item.foodId)).length;
   const progressPct =
@@ -108,6 +120,28 @@ export function MarketModeList({
     lastSimulatedCustomPrices
   );
   const customPricesCount = Object.keys(customPricesBrl).length;
+
+  useEffect(() => {
+    if (!pendingScrollDomId) {
+      return;
+    }
+    const element = document.getElementById(pendingScrollDomId);
+    if (element) {
+      element.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      setPendingScrollDomId(null);
+    }
+  }, [pendingScrollDomId, hideChecked]);
+
+  function jumpToSection(domId: string) {
+    const targetGroup = groupedSections.find((group) => group.domId === domId);
+    if (hideChecked && targetGroup && targetGroup.remainingCount === 0) {
+      setHideChecked(false);
+      setPendingScrollDomId(domId);
+      return;
+    }
+    const element = document.getElementById(domId);
+    element?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
 
   function openPriceEditor(item: ShoppingBasketItemResponse) {
     const initialPrice = customPricesBrl[item.foodId] ?? item.unitPriceBrl;
@@ -142,7 +176,7 @@ export function MarketModeList({
               </h2>
             </div>
             <p className="mt-1 text-xs text-stone-600 sm:text-sm">
-              Marque os itens no carrinho e ajuste preços de prateleira para recalcular na hora.
+              Toque em qualquer item para marcar com uma mão e ajuste preços de prateleira na hora.
             </p>
           </div>
 
@@ -152,14 +186,14 @@ export function MarketModeList({
                 <button
                   type="button"
                   onClick={() => setHideChecked((prev) => !prev)}
-                  className="rounded-xl border border-stone-200 bg-stone-50 px-3 py-1.5 text-xs font-semibold text-stone-700 transition hover:bg-stone-100"
+                  className="min-h-10 rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-xs font-semibold text-stone-700 transition hover:bg-stone-100"
                 >
                   {hideChecked ? 'Mostrar marcados' : 'Ocultar marcados'}
                 </button>
                 <button
                   type="button"
                   onClick={onClearChecked}
-                  className="inline-flex items-center gap-1 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 transition hover:bg-stone-50"
+                  className="inline-flex min-h-10 items-center gap-1 rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs font-semibold text-stone-700 transition hover:bg-stone-50"
                 >
                   <Eraser className="h-3.5 w-3.5" aria-hidden="true" />
                   Limpar carrinho
@@ -177,7 +211,7 @@ export function MarketModeList({
             </span>
             <span>{progressPct}%</span>
           </div>
-          <div className="h-2 w-full overflow-hidden rounded-full bg-stone-100">
+          <div className="h-2.5 w-full overflow-hidden rounded-full bg-stone-100">
             <div
               className="h-full rounded-full bg-emerald-600 transition-all duration-300"
               style={{ width: `${progressPct}%` }}
@@ -212,7 +246,7 @@ export function MarketModeList({
               type="button"
               onClick={onRecalculate}
               disabled={isRecalculating}
-              className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-stone-900 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-stone-800 disabled:opacity-60"
+              className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-xl bg-stone-900 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-stone-800 disabled:opacity-60"
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${isRecalculating ? 'animate-spin' : ''}`}
@@ -225,6 +259,44 @@ export function MarketModeList({
           </div>
         )}
       </div>
+
+      {/* Pílulas horizontais fixas de salto rápido por Setor do Mercado */}
+      {groupedSections.length > 0 && (
+        <nav
+          aria-label="Atalhos por setor do mercado"
+          className="sticky top-[65px] z-20 -mx-4 overflow-x-auto border-y border-stone-200/80 bg-stone-50/95 px-4 py-2 backdrop-blur-md sm:mx-0 sm:rounded-2xl sm:border sm:bg-white/95 sm:px-3"
+        >
+          <div className="flex items-center gap-2">
+            {groupedSections.map((group) => {
+              const sectionDone = group.remainingCount === 0;
+              return (
+                <button
+                  key={group.domId}
+                  type="button"
+                  onClick={() => jumpToSection(group.domId)}
+                  className={`inline-flex min-h-11 shrink-0 items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                    sectionDone
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                      : 'border-stone-200 bg-white text-stone-800 shadow-2xs hover:bg-stone-50'
+                  }`}
+                >
+                  <SectionIcon section={group.sectionLabel} />
+                  <span>{group.sectionLabel}</span>
+                  <span
+                    className={`inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-extrabold ${
+                      sectionDone
+                        ? 'bg-emerald-700 text-white'
+                        : 'bg-stone-200 text-stone-800'
+                    }`}
+                  >
+                    {sectionDone ? '✓' : group.remainingCount}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      )}
 
       {/* Grupos por setor do mercado */}
       <div className="space-y-4">
@@ -239,8 +311,9 @@ export function MarketModeList({
 
           return (
             <div
+              id={group.domId}
               key={group.sectionLabel}
-              className="overflow-hidden rounded-3xl border border-stone-200 bg-white shadow-xs"
+              className="scroll-mt-32 overflow-hidden rounded-3xl border border-stone-200 bg-white shadow-xs"
             >
               <div className="flex items-center justify-between border-b border-stone-100 bg-stone-50/80 px-4 py-3 sm:px-5">
                 <div className="flex items-center gap-2">
@@ -267,39 +340,43 @@ export function MarketModeList({
                   return (
                     <li
                       key={item.foodId}
-                      className={`p-4 transition sm:px-5 ${
+                      className={`p-3.5 transition sm:px-5 sm:py-4 ${
                         isChecked ? 'bg-emerald-50/40' : 'bg-white'
                       }`}
                     >
-                      <div className="flex items-start gap-3">
-                        <button
-                          type="button"
-                          role="checkbox"
-                          aria-checked={isChecked}
-                          aria-label={`Marcar ${item.name} no carrinho`}
-                          onClick={() => onToggleChecked(item.foodId)}
-                          className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border-2 transition ${
+                      {/* Linha principal clicável com uma mão (>= 48px) */}
+                      <button
+                        type="button"
+                        role="checkbox"
+                        aria-checked={isChecked}
+                        aria-label={`Marcar ${item.name} no carrinho`}
+                        onClick={() => onToggleChecked(item.foodId)}
+                        className="flex min-h-12 w-full cursor-pointer items-start gap-3 rounded-2xl p-1 text-left transition active:scale-[0.995]"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-xl border-2 transition ${
                             isChecked
                               ? 'border-emerald-700 bg-emerald-700 text-white'
-                              : 'border-stone-300 bg-white text-transparent hover:border-emerald-600'
+                              : 'border-stone-300 bg-white text-transparent'
                           }`}
                         >
-                          <Check className="h-4 w-4 stroke-[3]" aria-hidden="true" />
-                        </button>
+                          <Check className="h-4 w-4 stroke-[3]" />
+                        </span>
 
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-start justify-between gap-2">
-                            <div>
-                              <p
-                                className={`text-sm font-bold sm:text-base ${
+                        <span className="min-w-0 flex-1">
+                          <span className="flex flex-wrap items-start justify-between gap-2">
+                            <span>
+                              <span
+                                className={`block text-sm font-bold sm:text-base ${
                                   isChecked
                                     ? 'text-stone-500 line-through'
                                     : 'text-stone-900'
                                 }`}
                               >
                                 {item.name}
-                              </p>
-                              <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-stone-600">
+                              </span>
+                              <span className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-stone-600">
                                 <span className="rounded-md bg-stone-100 px-2 py-0.5 font-semibold text-stone-800">
                                   {item.quantity}x {item.unitLabel}
                                 </span>
@@ -309,106 +386,106 @@ export function MarketModeList({
                                 <span>{formatDecimal1(item.totalProteinGrams)}g prot</span>
                                 <span className="text-stone-400">•</span>
                                 <span>{formatCalories(item.totalCalories)}</span>
-                              </div>
-                            </div>
+                              </span>
+                            </span>
 
-                            <div className="text-right">
-                              <p className="text-sm font-extrabold text-stone-900 sm:text-base">
+                            <span className="text-right">
+                              <span className="block text-sm font-extrabold text-stone-900 sm:text-base">
                                 {formatBrl(item.totalPriceBrl)}
-                              </p>
-                              <p className="text-[11px] text-stone-500">
+                              </span>
+                              <span className="block text-[11px] text-stone-500">
                                 {formatBrl(item.unitPriceBrl)} / un.
-                              </p>
-                            </div>
-                          </div>
+                              </span>
+                            </span>
+                          </span>
+                        </span>
+                      </button>
 
-                          {/* Preço personalizado / Editor inline */}
-                          <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                            {!isEditing ? (
-                              <>
+                      {/* Controles secundários de Preço de Prateleira isolados da linha clicável */}
+                      <div className="mt-2 pl-11 flex flex-wrap items-center gap-2">
+                        {!isEditing ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openPriceEditor(item)}
+                              className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1.5 text-xs font-semibold text-stone-700 transition hover:border-stone-300 hover:bg-stone-100"
+                            >
+                              <Pencil className="h-3 w-3" aria-hidden="true" />
+                              Ajustar preço na prateleira
+                            </button>
+
+                            {isCustomPriceSet && (
+                              <span className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-950">
+                                Preço informado: {formatBrl(customPrice)}
                                 <button
                                   type="button"
-                                  onClick={() => openPriceEditor(item)}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1 text-xs font-semibold text-stone-700 transition hover:border-stone-300 hover:bg-stone-100"
+                                  onClick={() => onRemoveCustomPrice(item.foodId)}
+                                  aria-label={`Restaurar preço padrão de ${item.name}`}
+                                  className="rounded p-1 text-amber-800 hover:bg-amber-200"
                                 >
-                                  <Pencil className="h-3 w-3" aria-hidden="true" />
-                                  Ajustar preço na prateleira
+                                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                                 </button>
-
-                                {isCustomPriceSet && (
-                                  <span className="inline-flex items-center gap-1.5 rounded-lg bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-950">
-                                    Preço informado: {formatBrl(customPrice)}
-                                    <button
-                                      type="button"
-                                      onClick={() => onRemoveCustomPrice(item.foodId)}
-                                      aria-label={`Restaurar preço padrão de ${item.name}`}
-                                      className="rounded p-0.5 text-amber-800 hover:bg-amber-200"
-                                    >
-                                      <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                                    </button>
-                                  </span>
-                                )}
-                              </>
-                            ) : (
-                              <div className="w-full rounded-xl border border-stone-200 bg-stone-50 p-2.5">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <label
-                                    htmlFor={`shelf-price-${item.foodId}`}
-                                    className="text-xs font-semibold text-stone-700"
-                                  >
-                                    Preço da unidade ({item.unitLabel}):
-                                  </label>
-                                  <div className="relative w-28">
-                                    <span className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-xs font-bold text-stone-500">
-                                      R$
-                                    </span>
-                                    <input
-                                      id={`shelf-price-${item.foodId}`}
-                                      type="text"
-                                      inputMode="decimal"
-                                      value={priceDraft}
-                                      onChange={(e) => {
-                                        setPriceDraft(e.target.value);
-                                        if (priceDraftError) setPriceDraftError(null);
-                                      }}
-                                      onKeyDown={(e) => {
-                                        if (e.key === 'Enter') {
-                                          e.preventDefault();
-                                          savePriceEditor(item.foodId);
-                                        }
-                                      }}
-                                      className="w-full rounded-lg border border-stone-300 bg-white py-1.5 pr-2 pl-8 text-xs font-bold text-stone-900 outline-none focus:border-emerald-600"
-                                    />
-                                  </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => savePriceEditor(item.foodId)}
-                                    className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800"
-                                  >
-                                    Aplicar preço
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setEditingFoodId(null);
-                                      setPriceDraftError(null);
-                                    }}
-                                    aria-label="Cancelar edição de preço"
-                                    className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-medium text-stone-600 hover:bg-stone-100"
-                                  >
-                                    <X className="h-3.5 w-3.5" aria-hidden="true" />
-                                    Cancelar
-                                  </button>
-                                </div>
-                                {priceDraftError && (
-                                  <p className="mt-1.5 text-xs font-medium text-rose-700">
-                                    {priceDraftError}
-                                  </p>
-                                )}
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          <div className="w-full rounded-xl border border-stone-200 bg-stone-50 p-2.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <label
+                                htmlFor={`shelf-price-${item.foodId}`}
+                                className="text-xs font-semibold text-stone-700"
+                              >
+                                Preço da unidade ({item.unitLabel}):
+                              </label>
+                              <div className="relative w-28">
+                                <span className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-xs font-bold text-stone-500">
+                                  R$
+                                </span>
+                                <input
+                                  id={`shelf-price-${item.foodId}`}
+                                  type="text"
+                                  inputMode="decimal"
+                                  value={priceDraft}
+                                  onChange={(e) => {
+                                    setPriceDraft(e.target.value);
+                                    if (priceDraftError) setPriceDraftError(null);
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      savePriceEditor(item.foodId);
+                                    }
+                                  }}
+                                  className="w-full rounded-lg border border-stone-300 bg-white py-1.5 pr-2 pl-8 text-xs font-bold text-stone-900 outline-none focus:border-emerald-600"
+                                />
                               </div>
+                              <button
+                                type="button"
+                                onClick={() => savePriceEditor(item.foodId)}
+                                className="min-h-9 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800"
+                              >
+                                Aplicar preço
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingFoodId(null);
+                                  setPriceDraftError(null);
+                                }}
+                                aria-label="Cancelar edição de preço"
+                                className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-medium text-stone-600 hover:bg-stone-100"
+                              >
+                                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                                Cancelar
+                              </button>
+                            </div>
+                            {priceDraftError && (
+                              <p className="mt-1.5 text-xs font-medium text-rose-700">
+                                {priceDraftError}
+                              </p>
                             )}
                           </div>
-                        </div>
+                        )}
                       </div>
                     </li>
                   );

@@ -1,20 +1,30 @@
 import { useState, type FormEvent } from 'react';
 import {
+  AlertCircle,
+  BookmarkCheck,
   Calculator,
   Dumbbell,
   Flame,
+  HeartPulse,
   PiggyBank,
   RotateCcw,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Tag,
+  Trash2,
 } from 'lucide-react';
 import {
+  EDUCATIONAL_FILTER_OPTIONS,
   GOAL_METADATA,
   RESTRICTION_TAG_OPTIONS,
   formatBrl,
   parseBrlInput,
 } from '../lib/format';
+import {
+  areDefaultProfilesEqual,
+  type DefaultProfilePreferences,
+} from '../lib/user-preferences';
 import type { GoalType, PlanSimulationRequest } from '../types/api';
 
 const BUDGET_PRESETS = [80, 130, 180, 250];
@@ -32,6 +42,10 @@ interface SimulatorFormProps {
   onClearTags: () => void;
   customPricesBrl: Record<number, number>;
   onClearCustomPrices: () => void;
+  defaultProfile: DefaultProfilePreferences | null;
+  onSaveDefaultProfile: () => void;
+  onRestoreDefaultProfile: () => void;
+  onClearDefaultProfile: () => void;
   onSubmit: (request: PlanSimulationRequest) => void;
   isLoading: boolean;
   hasResult: boolean;
@@ -49,14 +63,27 @@ export function SimulatorForm({
   onClearTags,
   customPricesBrl,
   onClearCustomPrices,
+  defaultProfile,
+  onSaveDefaultProfile,
+  onRestoreDefaultProfile,
+  onClearDefaultProfile,
   onSubmit,
   isLoading,
   hasResult,
 }: SimulatorFormProps) {
   const [formError, setFormError] = useState<string | null>(null);
+  const [profileSavedNotice, setProfileSavedNotice] = useState(false);
 
   const selectedGoalMeta = GOAL_METADATA[goal];
   const customPricesCount = Object.keys(customPricesBrl).length;
+  const matchesSavedDefault =
+    defaultProfile !== null &&
+    areDefaultProfilesEqual(defaultProfile, {
+      weeklyBudgetInput,
+      goal,
+      proteinTargetInput,
+      excludedTags,
+    });
 
   function renderGoalIcon(goalKey: GoalType) {
     switch (goalKey) {
@@ -69,20 +96,20 @@ export function SimulatorForm({
     }
   }
 
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-
+  function validateInputs(): {
+    weeklyBudgetBrl: number;
+    dailyProteinTargetGrams?: number;
+  } | null {
     const parsedBudget = parseBrlInput(weeklyBudgetInput);
     if (parsedBudget === null) {
       setFormError('Informe um orçamento semanal válido em Reais (ex.: 130,00).');
-      return;
+      return null;
     }
     if (parsedBudget < 30 || parsedBudget > 5000) {
       setFormError('O orçamento semanal deve ficar entre R$ 30,00 e R$ 5.000,00.');
-      return;
+      return null;
     }
 
-    let dailyProteinTargetGrams: number | undefined;
     const trimmedProtein = proteinTargetInput.trim();
     if (trimmedProtein.length > 0) {
       const parsedProtein = Number(trimmedProtein);
@@ -92,17 +119,65 @@ export function SimulatorForm({
         parsedProtein > 350
       ) {
         setFormError('A meta diária de proteína deve ser um número inteiro entre 30g e 350g.');
-        return;
+        return null;
       }
-      dailyProteinTargetGrams = parsedProtein;
+      setFormError(null);
+      return { weeklyBudgetBrl: parsedBudget, dailyProteinTargetGrams: parsedProtein };
     }
 
     setFormError(null);
+    return { weeklyBudgetBrl: parsedBudget };
+  }
+
+  function renderFilterChips(
+    options: Array<{ tag: string; label: string; description?: string }>,
+    inactiveBgClass: string
+  ) {
+    return options.map(({ tag, label, description }) => {
+      const active = excludedTags.includes(tag);
+      return (
+        <button
+          key={tag}
+          type="button"
+          title={description}
+          aria-pressed={active}
+          onClick={() => {
+            setProfileSavedNotice(false);
+            onToggleTag(tag);
+          }}
+          className={`rounded-full border px-3 py-1.5 text-xs font-medium transition ${
+            active
+              ? 'border-emerald-700 bg-emerald-700 text-white shadow-xs'
+              : `border-stone-200 ${inactiveBgClass} text-stone-700 hover:border-stone-300 hover:bg-stone-100`
+          }`}
+        >
+          {label}
+        </button>
+      );
+    });
+  }
+
+  function handleSaveDefaultProfileClick() {
+    if (!validateInputs()) {
+      return;
+    }
+    onSaveDefaultProfile();
+    setProfileSavedNotice(true);
+  }
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const validated = validateInputs();
+    if (!validated) {
+      return;
+    }
 
     const payload: PlanSimulationRequest = {
-      weeklyBudgetBrl: parsedBudget,
+      weeklyBudgetBrl: validated.weeklyBudgetBrl,
       goal,
-      ...(dailyProteinTargetGrams !== undefined ? { dailyProteinTargetGrams } : {}),
+      ...(validated.dailyProteinTargetGrams !== undefined
+        ? { dailyProteinTargetGrams: validated.dailyProteinTargetGrams }
+        : {}),
       ...(excludedTags.length > 0 ? { excludedTags } : {}),
       ...(customPricesCount > 0 ? { customPricesBrl } : {}),
     };
@@ -284,43 +359,68 @@ export function SimulatorForm({
             </p>
           </div>
 
-          <div className="sm:col-span-7">
-            <div className="flex items-center justify-between gap-2">
-              <span className="flex items-center gap-1.5 text-sm font-semibold text-stone-800">
-                <Tag className="h-3.5 w-3.5 text-stone-500" aria-hidden="true" />
-                Restrições alimentares
-              </span>
-              {excludedTags.length > 0 && (
-                <button
-                  type="button"
-                  onClick={onClearTags}
-                  className="text-xs font-medium text-stone-600 hover:text-stone-900 hover:underline"
-                >
-                  Limpar ({excludedTags.length})
-                </button>
-              )}
+          <div className="space-y-4 sm:col-span-7">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-sm font-semibold text-stone-800">
+                  <Tag className="h-3.5 w-3.5 text-stone-500" aria-hidden="true" />
+                  Restrições alimentares
+                </span>
+                {excludedTags.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={onClearTags}
+                    className="text-xs font-medium text-stone-600 hover:text-stone-900 hover:underline"
+                  >
+                    Limpar filtros ({excludedTags.length})
+                  </button>
+                )}
+              </div>
+
+              <div
+                className="mt-2 flex flex-wrap gap-2"
+                role="group"
+                aria-label="Restrições alimentares"
+              >
+                {renderFilterChips(RESTRICTION_TAG_OPTIONS, 'bg-stone-50')}
+              </div>
             </div>
 
-            <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label="Restrições alimentares">
-              {RESTRICTION_TAG_OPTIONS.map(({ tag, label }) => {
-                const active = excludedTags.includes(tag);
-                return (
-                  <button
-                    key={tag}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => onToggleTag(tag)}
-                    className={`rounded-full border px-3 py-1.5 text-xs font-medium transition ${
-                      active
-                        ? 'border-emerald-700 bg-emerald-700 text-white shadow-xs'
-                        : 'border-stone-200 bg-stone-50 text-stone-700 hover:border-stone-300 hover:bg-stone-100'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
+            <div className="rounded-2xl border border-stone-200 bg-stone-50/70 p-3">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-stone-800 sm:text-sm">
+                <HeartPulse className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                <span>Preferências nutricionais educativas (baixo sódio e açúcar)</span>
+              </div>
+
+              <div
+                className="mt-2 flex flex-wrap gap-2"
+                role="group"
+                aria-label="Preferências nutricionais educativas"
+              >
+                {renderFilterChips(EDUCATIONAL_FILTER_OPTIONS, 'bg-white')}
+              </div>
+
+              <p className="mt-2.5 flex items-start gap-1.5 text-[11px] leading-relaxed text-stone-600">
+                <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700" aria-hidden="true" />
+                <span>
+                  Filtros educativos de planejamento alimentar e econômico — não substituem
+                  orientação de nutricionista.
+                </span>
+              </p>
             </div>
+
+            {excludedTags.length >= 4 && (
+              <div
+                role="status"
+                className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-950"
+              >
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" aria-hidden="true" />
+                <span>
+                  <strong>Combinação ampla de filtros ({excludedTags.length} ativos):</strong>{' '}
+                  o catálogo elegível pode ficar mais enxuto na simulação.
+                </span>
+              </div>
+            )}
           </div>
         </div>
 
@@ -344,6 +444,60 @@ export function SimulatorForm({
             </button>
           </div>
         )}
+
+        {/* Perfil Padrão (local-first pronto para sincronização na conta) */}
+        <div className="flex flex-col gap-2 rounded-2xl border border-stone-200 bg-stone-50/80 px-3.5 py-3 text-xs sm:flex-row sm:items-center sm:justify-between">
+          <div className="space-y-0.5">
+            <p className="font-semibold text-stone-800">
+              {defaultProfile
+                ? profileSavedNotice && matchesSavedDefault
+                  ? 'Perfil padrão salvo no aparelho — pronto para sincronizar no login.'
+                  : 'Perfil padrão ativo no aparelho (pronto para sincronizar no login).'
+                : 'Salve orçamento, objetivo, meta proteica e restrições como padrão.'}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {!matchesSavedDefault && (
+              <button
+                type="button"
+                onClick={handleSaveDefaultProfileClick}
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-emerald-200 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-50"
+              >
+                <BookmarkCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                Salvar como perfil padrão
+              </button>
+            )}
+
+            {defaultProfile && !matchesSavedDefault && (
+              <button
+                type="button"
+                onClick={() => {
+                  setProfileSavedNotice(false);
+                  onRestoreDefaultProfile();
+                }}
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 transition hover:bg-stone-100"
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                Restaurar perfil padrão
+              </button>
+            )}
+
+            {defaultProfile && (
+              <button
+                type="button"
+                onClick={() => {
+                  setProfileSavedNotice(false);
+                  onClearDefaultProfile();
+                }}
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-medium text-stone-600 transition hover:bg-rose-50 hover:text-rose-800"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                Remover perfil padrão
+              </button>
+            )}
+          </div>
+        </div>
 
         {formError && (
           <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800">

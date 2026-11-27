@@ -83,4 +83,27 @@ describe('api-client', () => {
       expect((error as ApiError).kind).toBe('network');
     }
   });
+
+  it('serializes category and excludedTags query parameters in listFoods', async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () =>
+        new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+
+    await rendePratoApi.listFoods('PROTEINA', ['alto_sodio', 'lactose']);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      'http://localhost:8080/api/v1/foods?category=PROTEINA&excludedTags=alto_sodio%2Clactose',
+      expect.any(Object)
+    );
+
+    await rendePratoApi.listFoods(undefined, []);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      'http://localhost:8080/api/v1/foods',
+      expect.any(Object)
+    );
+  });
 });
