@@ -25,5 +25,17 @@ Filtro informado pelo usuário que exclui alimentos marcados com a tag correspon
 _Avoid_: Prescrição médica, diagnóstico clínico
 
 **Perfil Padrão**:
-Conjunto salvo de preferências iniciais de planejamento do usuário (orçamento semanal, objetivo, meta proteica e cada **Restrição Alimentar** combinada) usado para preencher novas simulações automaticamente.
+Conjunto salvo de preferências iniciais de planejamento do **Usuário** (orçamento semanal, objetivo, meta proteica e cada **Restrição Alimentar** combinada) usado para preencher novas simulações automaticamente.
 _Avoid_: Config de sistema, conta fixa
+
+**Visitante**:
+Pessoa usando o RendePrato sem **Sessão Autenticada**, apta a testar a primeira **Cesta Semanal** e o catálogo antes de criar conta ou entrar.
+_Avoid_: Usuário anônimo, convidado guest
+
+**Usuário**:
+Pessoa identificada por conta própria (nome, e-mail e papel) que mantém uma **Sessão Autenticada** e sincroniza seu **Perfil Padrão** e futuros recursos salvos com a API.
+_Avoid_: Cliente logado, dono de conta
+
+**Sessão Autenticada**:
+Estado ativo do **Usuário** sustentado por Access Token JWT de curta duração e Refresh Token opaco rotacionado em fila única, persistido localmente para sobreviver à reabertura do aplicativo no supermercado.
+_Avoid_: Cookie de sessão, token solto

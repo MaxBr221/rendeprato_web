@@ -23,6 +23,7 @@ import {
   parseBrlInput,
 } from '../lib/format';
 import type { ShoppingBasketItemResponse } from '../types/api';
+import { SavedPricesNotice, SavePricesButton } from './SavePricesControl';
 
 interface MarketModeListProps {
   items: ShoppingBasketItemResponse[];
@@ -35,6 +36,8 @@ interface MarketModeListProps {
   onRemoveCustomPrice: (foodId: number) => void;
   onRecalculate: () => void;
   isRecalculating: boolean;
+  isAuthenticated?: boolean;
+  onRequestAuthToSavePrices?: () => void;
 }
 
 function arePriceMapsEqual(a: Record<number, number>, b: Record<number, number>): boolean {
@@ -80,12 +83,15 @@ export function MarketModeList({
   onRemoveCustomPrice,
   onRecalculate,
   isRecalculating,
+  isAuthenticated = false,
+  onRequestAuthToSavePrices,
 }: MarketModeListProps) {
   const [editingFoodId, setEditingFoodId] = useState<number | null>(null);
   const [priceDraft, setPriceDraft] = useState('');
   const [priceDraftError, setPriceDraftError] = useState<string | null>(null);
   const [hideChecked, setHideChecked] = useState(false);
   const [pendingScrollDomId, setPendingScrollDomId] = useState<string | null>(null);
+  const [savedPricesFeedback, setSavedPricesFeedback] = useState(false);
 
   const checkedSet = useMemo(() => new Set(checkedFoodIds), [checkedFoodIds]);
 
@@ -242,22 +248,37 @@ export function MarketModeList({
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={onRecalculate}
-              disabled={isRecalculating}
-              className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-xl bg-stone-900 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-stone-800 disabled:opacity-60"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${isRecalculating ? 'animate-spin' : ''}`}
-                aria-hidden="true"
+            <div className="flex flex-wrap items-center gap-2">
+              <SavePricesButton
+                isAuthenticated={isAuthenticated}
+                onRequestAuth={onRequestAuthToSavePrices}
+                onSaveLocalNotice={() => setSavedPricesFeedback(true)}
+                className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-xs font-bold text-stone-800 transition hover:bg-stone-100"
               />
-              {isRecalculating
-                ? 'Recalculando...'
-                : 'Recalcular cesta com novos preços'}
-            </button>
+
+              <button
+                type="button"
+                onClick={onRecalculate}
+                disabled={isRecalculating}
+                className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-xl bg-stone-900 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-stone-800 disabled:opacity-60"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${isRecalculating ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                {isRecalculating
+                  ? 'Recalculando...'
+                  : 'Recalcular cesta com novos preços'}
+              </button>
+            </div>
           </div>
         )}
+
+        <SavedPricesNotice
+          visible={savedPricesFeedback && customPricesCount > 0}
+          isAuthenticated={isAuthenticated}
+          className="mt-2 text-xs font-medium text-emerald-800"
+        />
       </div>
 
       {/* Pílulas horizontais fixas de salto rápido por Setor do Mercado */}

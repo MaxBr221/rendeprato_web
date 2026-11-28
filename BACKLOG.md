@@ -15,7 +15,7 @@ Para executar qualquer item seguindo todo o pipeline de engenharia (`setup-matt-
 
 | ID | Status | Título | Descrição / Entrega | Depende da API |
 | :--- | :--- | :--- | :--- | :--- |
-| `FRONT-001` | `pendente` | Autenticação, Sessão JWT e Fluxo "Testar Antes de Logar" | Telas de login/cadastro/recuperação de senha e gerenciamento de token; visitante simula 1 cesta sem login e só é convidado a entrar na hora de salvar semana ou preços. | `BACK-003` |
+| `FRONT-001` | `concluido` | Autenticação, Sessão JWT e Fluxo "Testar Antes de Logar" | Telas de login/cadastro/recuperação de senha e gerenciamento de token; visitante simula 1 cesta sem login e só é convidado a entrar na hora de salvar semana ou preços. | `BACK-003` |
 | `FRONT-002` | `concluido` | PWA Mobile-First e Navegação para Uso no Mercado | Configurar `manifest.webmanifest`, ícones, instalação como app no celular e barra inferior ergonômica para uso rápido com uma mão no supermercado. | — |
 | `FRONT-003` | `concluido` | Filtros Clínicos Ampliados e Perfil Padrão | Atualizar `SimulatorForm` com filtros claros para baixo sódio/açúcar, restrições combinadas e salvamento das preferências no perfil autenticado. | `BACK-002`, `BACK-003` |
 | `FRONT-004` | `pendente` | Troca Econômica em 1 Clique na Lista | Botão "Trocar por opção mais barata" em cada item da cesta, exibindo opções equivalentes, economia em R$ e variação nutricional antes/depois da troca. | `BACK-006` |

@@ -1,23 +1,36 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
+  AlertTriangle,
   BookOpen,
   Calculator,
   Check,
   Download,
+  LogIn,
   ShoppingBasket,
   ShoppingCart,
   Sparkles,
+  User,
+  UserCheck,
   UtensilsCrossed,
 } from 'lucide-react';
 import { ApiErrorAlert } from './components/ApiFeedback';
+import { AuthModal } from './components/AuthModal';
 import { BasketSummary } from './components/BasketSummary';
 import { CatalogSection } from './components/CatalogSection';
 import { InstallAppBanner } from './components/InstallAppBanner';
 import { MarketModeList } from './components/MarketModeList';
 import { SimulatorForm } from './components/SimulatorForm';
+import { rendePratoApi } from './lib/api-client';
+import { updateAuthSessionUser } from './lib/auth-session';
 import { GOAL_METADATA } from './lib/format';
+import { useAuthSession } from './lib/useAuthSession';
 import { useBasketSession } from './lib/useBasketSession';
 import { usePwaInstall } from './lib/usePwaInstall';
+import {
+  profileFromUserResponse,
+  toUpdateUserProfileRequest,
+} from './lib/user-preferences';
+import type { PlanSimulationRequest } from './types/api';
 
 type ActiveTab = 'simulator' | 'market' | 'catalog';
 
@@ -30,12 +43,141 @@ interface NavTabItem {
 }
 
 export function App() {
+  const auth = useAuthSession();
   const session = useBasketSession();
   const [activeTab, setActiveTab] = useState<ActiveTab>(() =>
     session.hasInitialSession ? 'market' : 'simulator'
   );
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalTab, setAuthModalTab] = useState<'login' | 'register'>('login');
+  const [authContextMessage, setAuthContextMessage] = useState<string | null>(null);
+
+  const [visitorBypassedGate, setVisitorBypassedGate] = useState(false);
+  const [pendingVisitorRequest, setPendingVisitorRequest] =
+    useState<PlanSimulationRequest | null>(null);
+
   const { installMode, triggerInstall, dismissInstallPrompt } = usePwaInstall();
 
+  const syncedUserIdRef = useRef<number | null>(null);
+  const defaultProfileRef = useRef(session.defaultProfile);
+  defaultProfileRef.current = session.defaultProfile;
+  const applySyncedDefaultProfileRef = useRef(session.applySyncedDefaultProfile);
+  applySyncedDefaultProfileRef.current = session.applySyncedDefaultProfile;
+
+  useEffect(() => {
+    const userId = auth.user?.id ?? null;
+    if (userId === null) {
+      syncedUserIdRef.current = null;
+      return;
+    }
+    if (syncedUserIdRef.current === userId) {
+      return;
+    }
+    syncedUserIdRef.current = userId;
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const remoteUser = await rendePratoApi.getMe();
+        if (cancelled) {
+          return;
+        }
+        updateAuthSessionUser(remoteUser);
+        const remoteDefault = profileFromUserResponse(remoteUser);
+        if (remoteDefault) {
+          applySyncedDefaultProfileRef.current(remoteDefault);
+        } else if (defaultProfileRef.current) {
+          const updated = await rendePratoApi.updateMe(
+            toUpdateUserProfileRequest(remoteUser.name, defaultProfileRef.current)
+          );
+          if (!cancelled) {
+            updateAuthSessionUser(updated);
+          }
+        }
+      } catch {
+        // 401/403 no refresh emite evento de sessão expirada; falhas transitórias não bloqueiam o uso local.
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [auth.user?.id]);
+
+  function openAuthDialog(options?: {
+    tab?: 'login' | 'register';
+    reason?: string | null;
+  }) {
+    auth.clearAuthError();
+    setAuthModalTab(options?.tab ?? 'login');
+    setAuthContextMessage(options?.reason ?? null);
+    setAuthModalOpen(true);
+  }
+
+  function openSavePricesAuthDialog() {
+    openAuthDialog({
+      tab: 'register',
+      reason:
+        'Entre ou crie sua conta gratuita para salvar seus Preços de Prateleira do bairro.',
+    });
+  }
+
+  function handleSimulatorSubmit(request: PlanSimulationRequest) {
+    if (!auth.isAuthenticated && session.hasVisitorSimulated && !visitorBypassedGate) {
+      setPendingVisitorRequest(request);
+      return;
+    }
+    setPendingVisitorRequest(null);
+    session.runSimulation(request, {
+      mode: 'new',
+      onSuccess: () => setActiveTab('market'),
+    });
+  }
+
+  function handleContinueAsVisitor() {
+    setVisitorBypassedGate(true);
+    if (!pendingVisitorRequest) {
+      return;
+    }
+    const requestToRun = pendingVisitorRequest;
+    setPendingVisitorRequest(null);
+    session.runSimulation(requestToRun, {
+      mode: 'new',
+      onSuccess: () => setActiveTab('market'),
+    });
+  }
+
+  async function handleSaveDefaultProfile(): Promise<boolean> {
+    const saved = session.saveCurrentAsDefaultProfile();
+    if (!saved) {
+      return false;
+    }
+    if (!auth.user) {
+      return true;
+    }
+    try {
+      await auth.updateProfile(toUpdateUserProfileRequest(auth.user.name, saved));
+      return true;
+    } catch {
+      auth.clearAuthError();
+      return false;
+    }
+  }
+
+  async function handleAuthCompleted() {
+    setAuthModalOpen(false);
+    setAuthContextMessage(null);
+    if (pendingVisitorRequest) {
+      const requestToRun = pendingVisitorRequest;
+      setPendingVisitorRequest(null);
+      session.runSimulation(requestToRun, {
+        mode: 'new',
+        onSuccess: () => setActiveTab('market'),
+      });
+    }
+  }
+
+  const firstName = auth.user?.name.trim().split(/\s+/)[0] || '';
   const customPricesCount = Object.keys(session.customPricesBrl).length;
   const remainingMarketItemsCount = session.activeBasket
     ? session.activeBasket.shoppingList.filter(
@@ -111,7 +253,7 @@ export function App() {
             </div>
           </div>
 
-          {/* Navegação desktop + atalho sutil de instalação (fora da aba Mercado) */}
+          {/* Navegação desktop + atalho de conta e instalação */}
           <div className="flex items-center gap-2">
             {installMode && activeTab !== 'market' && (
               <button
@@ -156,12 +298,76 @@ export function App() {
                 );
               })}
             </nav>
+
+            {auth.user ? (
+              <button
+                type="button"
+                aria-label={`Minha conta: ${firstName}`}
+                onClick={() => openAuthDialog()}
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-stone-200 bg-stone-50 px-3 py-1.5 text-xs font-bold text-stone-800 transition hover:bg-stone-100"
+              >
+                <User className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                <span>{firstName}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => openAuthDialog({ tab: 'login' })}
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs font-bold text-stone-800 transition hover:bg-stone-50"
+              >
+                <LogIn className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                <span>Entrar</span>
+              </button>
+            )}
           </div>
         </div>
       </header>
 
       {/* Conteúdo principal */}
       <main className="mx-auto max-w-4xl space-y-6 px-4 pt-5 sm:px-6 sm:pt-7">
+        {auth.sessionExpired && !auth.isAuthenticated && (
+          <div
+            role="alert"
+            className="flex flex-col gap-3 rounded-3xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950 shadow-xs sm:flex-row sm:items-center sm:justify-between sm:p-5"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle
+                className="mt-0.5 h-4 w-4 shrink-0 text-amber-700"
+                aria-hidden="true"
+              />
+              <div className="space-y-0.5 leading-relaxed">
+                <p className="text-sm font-bold">Sua sessão expirou</p>
+                <p>
+                  Entre novamente para continuar sincronizando sua conta. Sua Cesta Semanal e
+                  Preços de Prateleira locais continuam preservados neste aparelho.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  openAuthDialog({
+                    tab: 'login',
+                    reason:
+                      'Sua sessão expirou. Entre novamente para sincronizar seu Perfil Padrão e sua conta.',
+                  })
+                }
+                className="inline-flex min-h-10 items-center justify-center rounded-xl bg-amber-800 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-amber-900"
+              >
+                Entrar novamente
+              </button>
+              <button
+                type="button"
+                onClick={auth.dismissExpiredNotice}
+                className="inline-flex min-h-10 items-center justify-center rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs font-semibold text-amber-900 transition hover:bg-amber-100"
+              >
+                Dispensar
+              </button>
+            </div>
+          </div>
+        )}
+
         {activeTab === 'simulator' && (
           <>
             {installMode && (
@@ -172,6 +378,53 @@ export function App() {
                 }}
                 onDismiss={dismissInstallPrompt}
               />
+            )}
+
+            {pendingVisitorRequest && !auth.isAuthenticated && (
+              <section
+                aria-label="Convite para entrar antes de nova simulação"
+                className="rounded-3xl border border-emerald-200 bg-emerald-50 p-4 shadow-xs sm:p-5"
+              >
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex items-start gap-2.5">
+                    <UserCheck
+                      className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700"
+                      aria-hidden="true"
+                    />
+                    <div className="text-xs leading-relaxed text-emerald-950">
+                      <p className="text-sm font-bold">
+                        Você já testou sua 1ª Cesta Semanal gratuita!
+                      </p>
+                      <p className="mt-0.5">
+                        Entre ou crie sua conta para sincronizar seu Perfil Padrão e salvar
+                        suas compras, ou continue testando como visitante.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openAuthDialog({
+                          tab: 'register',
+                          reason:
+                            'Crie sua conta gratuita ou entre para salvar suas semanas, preços e Perfil Padrão.',
+                        })
+                      }
+                      className="inline-flex min-h-10 items-center justify-center rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-emerald-800"
+                    >
+                      Entrar ou criar conta
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleContinueAsVisitor}
+                      className="inline-flex min-h-10 items-center justify-center rounded-xl border border-emerald-300 bg-white px-3.5 py-2 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-100"
+                    >
+                      Continuar testando sem conta
+                    </button>
+                  </div>
+                </div>
+              </section>
             )}
 
             <SimulatorForm
@@ -187,15 +440,18 @@ export function App() {
               customPricesBrl={session.customPricesBrl}
               onClearCustomPrices={session.clearCustomPrices}
               defaultProfile={session.defaultProfile}
-              onSaveDefaultProfile={session.saveCurrentAsDefaultProfile}
+              onSaveDefaultProfile={handleSaveDefaultProfile}
               onRestoreDefaultProfile={session.restoreDefaultProfile}
               onClearDefaultProfile={session.clearDefaultProfile}
-              onSubmit={(request) =>
-                session.runSimulation(request, {
-                  mode: 'new',
-                  onSuccess: () => setActiveTab('market'),
+              isAuthenticated={auth.isAuthenticated}
+              onRequestAuthToSyncProfile={() =>
+                openAuthDialog({
+                  tab: 'register',
+                  reason:
+                    'Entre ou crie sua conta gratuita para sincronizar seu Perfil Padrão em outros dispositivos.',
                 })
               }
+              onSubmit={handleSimulatorSubmit}
               isLoading={session.isSimulating}
               hasResult={Boolean(session.activeBasket)}
             />
@@ -268,6 +524,14 @@ export function App() {
                 <BasketSummary
                   result={session.activeBasket}
                   onStartNewSimulation={() => setActiveTab('simulator')}
+                  isAuthenticated={auth.isAuthenticated}
+                  onRequestAuthToSaveWeek={() =>
+                    openAuthDialog({
+                      tab: 'register',
+                      reason:
+                        'Entre ou crie sua conta gratuita para salvar sua Cesta Semanal e consultar suas compras.',
+                    })
+                  }
                 />
                 <MarketModeList
                   items={session.activeBasket.shoppingList}
@@ -285,6 +549,8 @@ export function App() {
                     })
                   }
                   isRecalculating={session.isSimulating}
+                  isAuthenticated={auth.isAuthenticated}
+                  onRequestAuthToSavePrices={openSavePricesAuthDialog}
                 />
               </div>
             ) : (
@@ -318,6 +584,8 @@ export function App() {
             customPricesBrl={session.customPricesBrl}
             onSetCustomPrice={session.setCustomPrice}
             onRemoveCustomPrice={session.removeCustomPrice}
+            isAuthenticated={auth.isAuthenticated}
+            onRequestAuthToSavePrices={openSavePricesAuthDialog}
             onGoToSimulator={() => {
               const started = session.simulateFromCurrentParams({
                 mode: session.activeBasket ? 'recalculate' : 'new',
@@ -357,6 +625,40 @@ export function App() {
           })}
         </div>
       </nav>
+
+      <AuthModal
+        isOpen={authModalOpen}
+        initialTab={authModalTab}
+        contextMessage={authContextMessage}
+        session={auth.session}
+        isBusy={auth.isBusy}
+        apiError={auth.authError}
+        onClearError={auth.clearAuthError}
+        onLogin={async (payload) => {
+          await auth.login(payload);
+          await handleAuthCompleted();
+        }}
+        onRegister={async (payload) => {
+          await auth.register(payload);
+          await handleAuthCompleted();
+        }}
+        onUpdateName={async (name) => {
+          const profileForUpdate =
+            session.defaultProfile ??
+            (auth.user ? profileFromUserResponse(auth.user) : null);
+          await auth.updateProfile(
+            toUpdateUserProfileRequest(name, profileForUpdate)
+          );
+        }}
+        onLogout={async () => {
+          await auth.logout();
+          setAuthModalOpen(false);
+        }}
+        onClose={() => {
+          auth.clearAuthError();
+          setAuthModalOpen(false);
+        }}
+      />
     </div>
   );
 }

@@ -1,4 +1,8 @@
-import type { GoalType } from '../types/api';
+import type {
+  GoalType,
+  UpdateUserProfileRequest,
+  UserProfileResponse,
+} from '../types/api';
 import {
   formatPriceForInput,
   normalizeExclusionTags,
@@ -154,3 +158,30 @@ export const localUserPreferencesAdapter: UserPreferencesPort = {
     writeStorageItem(DEFAULT_PROFILE_STORAGE_KEY, null);
   },
 };
+
+export function profileFromUserResponse(
+  user: UserProfileResponse
+): DefaultProfilePreferences | null {
+  return validateDefaultProfile({
+    weeklyBudgetBrl: user.defaultWeeklyBudgetBrl,
+    goal: user.defaultGoal,
+    dailyProteinTargetGrams: user.defaultDailyProteinTargetGrams,
+    excludedTags: user.defaultExcludedTags,
+  });
+}
+
+export function toUpdateUserProfileRequest(
+  name: string,
+  profile: DefaultProfilePreferences | null
+): UpdateUserProfileRequest {
+  if (!profile) {
+    return { name };
+  }
+  return {
+    name,
+    defaultWeeklyBudgetBrl: profile.weeklyBudgetBrl,
+    defaultGoal: profile.goal,
+    defaultDailyProteinTargetGrams: profile.dailyProteinTargetGrams,
+    defaultExcludedTags: profile.excludedTags,
+  };
+}

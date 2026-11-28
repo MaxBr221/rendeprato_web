@@ -1,8 +1,44 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AuthTokenResponse, UserProfileResponse } from '../types/api';
 import { ApiError, getApiBaseUrl, rendePratoApi } from './api-client';
+import {
+  loadAuthSession,
+  saveAuthSession,
+  subscribeAuthSession,
+  toAuthSession,
+} from './auth-session';
+
+const MOCK_USER: UserProfileResponse = {
+  id: 1,
+  name: 'Ana Souza',
+  email: 'ana@rendeprato.com.br',
+  role: 'USER',
+  defaultWeeklyBudgetBrl: null,
+  defaultGoal: null,
+  defaultDailyProteinTargetGrams: null,
+  defaultExcludedTags: [],
+  createdAt: '2026-11-27T12:00:00Z',
+};
+
+const INITIAL_AUTH: AuthTokenResponse = {
+  tokenType: 'Bearer',
+  accessToken: 'expired-access-token',
+  refreshToken: 'valid-refresh-1',
+  expiresInSeconds: 900,
+  user: MOCK_USER,
+};
+
+const ROTATED_AUTH: AuthTokenResponse = {
+  tokenType: 'Bearer',
+  accessToken: 'fresh-access-token',
+  refreshToken: 'valid-refresh-2',
+  expiresInSeconds: 900,
+  user: MOCK_USER,
+};
 
 describe('api-client', () => {
   afterEach(() => {
+    window.localStorage.clear();
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
@@ -105,5 +141,205 @@ describe('api-client', () => {
       'http://localhost:8080/api/v1/foods',
       expect.any(Object)
     );
+  });
+
+  it('supports register, login, logout (204), and RFC 7807 401/409 errors', async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(ROTATED_AUTH), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 204,
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            title: 'E-mail ja cadastrado',
+            status: 409,
+            detail: 'Ja existe uma conta para este e-mail.',
+          }),
+          {
+            status: 409,
+            headers: { 'Content-Type': 'application/problem+json' },
+          }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            title: 'Credenciais invalidas',
+            status: 401,
+            detail: 'E-mail ou senha incorretos.',
+          }),
+          {
+            status: 401,
+            headers: { 'Content-Type': 'application/problem+json' },
+          }
+        )
+      );
+
+    const registered = await rendePratoApi.register({
+      name: 'Ana Souza',
+      email: 'ana@rendeprato.com.br',
+      password: 'Password123',
+    });
+    expect(registered.accessToken).toBe('fresh-access-token');
+
+    await expect(
+      rendePratoApi.logout({ refreshToken: 'valid-refresh-2' })
+    ).resolves.toBeUndefined();
+
+    await expect(
+      rendePratoApi.register({
+        name: 'Ana',
+        email: 'ana@rendeprato.com.br',
+        password: 'Password123',
+      })
+    ).rejects.toMatchObject({ kind: 'conflict', status: 409 });
+
+    await expect(
+      rendePratoApi.login({
+        email: 'ana@rendeprato.com.br',
+        password: 'wrong-password',
+      })
+    ).rejects.toMatchObject({ kind: 'auth', status: 401 });
+
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('performs single-flight refresh when concurrent authorized calls return 401 and retries once', async () => {
+    saveAuthSession(toAuthSession(INITIAL_AUTH));
+
+    let refreshCount = 0;
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input, init) => {
+        const url = String(input);
+        const headers = new Headers(init?.headers);
+        const authHeader = headers.get('Authorization');
+
+        if (url.endsWith('/api/v1/auth/refresh')) {
+          refreshCount += 1;
+          expect(JSON.parse(String(init?.body))).toEqual({
+            refreshToken: 'valid-refresh-1',
+          });
+          return new Response(JSON.stringify(ROTATED_AUTH), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+
+        if (url.endsWith('/api/v1/users/me')) {
+          if (authHeader === 'Bearer expired-access-token') {
+            return new Response(
+              JSON.stringify({ title: 'Nao autorizado', status: 401 }),
+              { status: 401, headers: { 'Content-Type': 'application/problem+json' } }
+            );
+          }
+          if (authHeader === 'Bearer fresh-access-token') {
+            return new Response(
+              JSON.stringify({
+                ...MOCK_USER,
+                name: init?.method === 'PUT' ? 'Ana Atualizada' : MOCK_USER.name,
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+        }
+
+        throw new Error(`Unexpected call to ${url} with auth ${authHeader}`);
+      });
+
+    const [me, updated] = await Promise.all([
+      rendePratoApi.getMe(),
+      rendePratoApi.updateMe({ name: 'Ana Atualizada' }),
+    ]);
+
+    expect(refreshCount).toBe(1);
+    expect(me.email).toBe('ana@rendeprato.com.br');
+    expect(updated.name).toBe('Ana Atualizada');
+    expect(loadAuthSession()?.refreshToken).toBe('valid-refresh-2');
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+  });
+
+  it('clears local Sessão Autenticada when refresh is rejected with 401, but preserves it on network errors', async () => {
+    saveAuthSession(toAuthSession(INITIAL_AUTH));
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/users/me')) {
+        return new Response(JSON.stringify({ title: 'Nao autorizado', status: 401 }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/problem+json' },
+        });
+      }
+      if (url.endsWith('/api/v1/auth/refresh')) {
+        throw new TypeError('Failed to fetch');
+      }
+      throw new Error(`Unexpected call: ${url}`);
+    });
+
+    await expect(rendePratoApi.getMe()).rejects.toMatchObject({ kind: 'network' });
+    expect(loadAuthSession()).not.toBeNull();
+
+    const expiredEvents: boolean[] = [];
+    const unsubscribe = subscribeAuthSession((event) => {
+      expiredEvents.push(event.expired);
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/users/me')) {
+        return new Response(JSON.stringify({ title: 'Nao autorizado', status: 401 }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/problem+json' },
+        });
+      }
+      if (url.endsWith('/api/v1/auth/refresh')) {
+        return new Response(
+          JSON.stringify({ title: 'Erro interno', status: 500 }),
+          { status: 500, headers: { 'Content-Type': 'application/problem+json' } }
+        );
+      }
+      throw new Error(`Unexpected call: ${url}`);
+    });
+
+    await expect(rendePratoApi.getMe()).rejects.toMatchObject({
+      kind: 'http',
+      status: 500,
+    });
+    expect(loadAuthSession()).not.toBeNull();
+    expect(expiredEvents).toEqual([]);
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/users/me')) {
+        return new Response(JSON.stringify({ title: 'Nao autorizado', status: 401 }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/problem+json' },
+        });
+      }
+      if (url.endsWith('/api/v1/auth/refresh')) {
+        return new Response(
+          JSON.stringify({ title: 'Sessao expirada', status: 401 }),
+          { status: 401, headers: { 'Content-Type': 'application/problem+json' } }
+        );
+      }
+      throw new Error(`Unexpected call: ${url}`);
+    });
+
+    await expect(rendePratoApi.getMe()).rejects.toMatchObject({
+      kind: 'auth',
+      status: 401,
+    });
+    expect(loadAuthSession()).toBeNull();
+    expect(expiredEvents).toEqual([true]);
+    unsubscribe();
   });
 });

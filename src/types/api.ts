@@ -21,6 +21,51 @@ export type GoalType =
   | 'EMAGRECIMENTO'
   | 'ECONOMIA_SAUDAVEL';
 
+export type UserRole = 'USER' | 'PROFESSIONAL' | 'ADMIN';
+
+export interface UserProfileResponse {
+  id: number;
+  name: string;
+  email: string;
+  role: UserRole;
+  defaultWeeklyBudgetBrl: number | null;
+  defaultGoal: GoalType | null;
+  defaultDailyProteinTargetGrams: number | null;
+  defaultExcludedTags: string[];
+  createdAt: string;
+}
+
+export interface AuthTokenResponse {
+  tokenType: string;
+  accessToken: string;
+  refreshToken: string;
+  expiresInSeconds: number;
+  user: UserProfileResponse;
+}
+
+export interface LoginRequest {
+  email: string;
+  password: string;
+}
+
+export interface RegisterRequest {
+  name: string;
+  email: string;
+  password: string;
+}
+
+export interface RefreshTokenRequest {
+  refreshToken: string;
+}
+
+export interface UpdateUserProfileRequest {
+  name: string;
+  defaultWeeklyBudgetBrl?: number | null;
+  defaultGoal?: GoalType | null;
+  defaultDailyProteinTargetGrams?: number | null;
+  defaultExcludedTags?: string[];
+}
+
 export interface FoodResponse {
   id: number;
   name: string;

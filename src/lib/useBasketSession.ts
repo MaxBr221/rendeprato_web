@@ -4,8 +4,10 @@ import { parseBrlInput } from './format';
 import {
   loadActiveBasketSession,
   loadCheckedFoodIds,
+  loadVisitorSimulated,
   saveActiveBasketSession,
   saveCheckedFoodIds,
+  saveVisitorSimulated,
 } from './storage';
 import {
   localUserPreferencesAdapter,
@@ -30,6 +32,9 @@ export function useBasketSession(
     useState<DefaultProfilePreferences | null>(() =>
       preferencesPort.loadDefaultProfile()
     );
+  const [hasVisitorSimulated, setHasVisitorSimulated] = useState<boolean>(
+    () => loadVisitorSimulated() || initialSession !== null
+  );
 
   const initialSeed =
     initialSession ?? (defaultProfile ? toDefaultProfileFormFields(defaultProfile) : null);
@@ -127,7 +132,7 @@ export function useBasketSession(
     setCheckedFoodIds([]);
   }, []);
 
-  const saveCurrentAsDefaultProfile = useCallback(() => {
+  const saveCurrentAsDefaultProfile = useCallback((): DefaultProfilePreferences | null => {
     const parsed = parseDefaultProfileFromInputs({
       weeklyBudgetInput,
       goal,
@@ -135,10 +140,11 @@ export function useBasketSession(
       excludedTags,
     });
     if (!parsed) {
-      return;
+      return null;
     }
     preferencesPort.saveDefaultProfile(parsed);
     setDefaultProfile(parsed);
+    return parsed;
   }, [
     preferencesPort,
     weeklyBudgetInput,
@@ -146,6 +152,21 @@ export function useBasketSession(
     proteinTargetInput,
     excludedTags,
   ]);
+
+  const applySyncedDefaultProfile = useCallback(
+    (remoteProfile: DefaultProfilePreferences) => {
+      preferencesPort.saveDefaultProfile(remoteProfile);
+      setDefaultProfile(remoteProfile);
+      if (!activeBasket) {
+        const fields = toDefaultProfileFormFields(remoteProfile);
+        setWeeklyBudgetInput(fields.weeklyBudgetInput);
+        setGoal(fields.goal);
+        setProteinTargetInput(fields.proteinTargetInput);
+        setExcludedTags(fields.excludedTags);
+      }
+    },
+    [preferencesPort, activeBasket]
+  );
 
   const restoreDefaultProfile = useCallback(() => {
     if (!defaultProfile) {
@@ -176,6 +197,8 @@ export function useBasketSession(
       onSuccess: (data) => {
         setActiveBasket(data);
         setLastSimulatedCustomPrices(snapshotCustomPrices);
+        saveVisitorSimulated(true);
+        setHasVisitorSimulated(true);
         if (mode === 'new') {
           setCheckedFoodIds([]);
         } else {
@@ -187,35 +210,41 @@ export function useBasketSession(
     });
   }
 
-  function simulateFromCurrentParams(
-    options: { mode?: SimulationMode; onSuccess?: () => void } = {}
-  ): boolean {
+  function buildRequestFromCurrentParams(): PlanSimulationRequest | null {
     const parsedBudget = parseBrlInput(weeklyBudgetInput);
     if (parsedBudget === null || parsedBudget < 30 || parsedBudget > 5000) {
-      return false;
+      return null;
     }
 
     const trimmedProtein = proteinTargetInput.trim();
     const parsedProtein = trimmedProtein.length > 0 ? Number(trimmedProtein) : undefined;
     const customCount = Object.keys(customPricesBrl).length;
 
-    runSimulation(
-      {
-        weeklyBudgetBrl: parsedBudget,
-        goal,
-        ...(parsedProtein !== undefined && Number.isInteger(parsedProtein)
-          ? { dailyProteinTargetGrams: parsedProtein }
-          : {}),
-        ...(excludedTags.length > 0 ? { excludedTags } : {}),
-        ...(customCount > 0 ? { customPricesBrl } : {}),
-      },
-      options
-    );
+    return {
+      weeklyBudgetBrl: parsedBudget,
+      goal,
+      ...(parsedProtein !== undefined && Number.isInteger(parsedProtein)
+        ? { dailyProteinTargetGrams: parsedProtein }
+        : {}),
+      ...(excludedTags.length > 0 ? { excludedTags } : {}),
+      ...(customCount > 0 ? { customPricesBrl } : {}),
+    };
+  }
+
+  function simulateFromCurrentParams(
+    options: { mode?: SimulationMode; onSuccess?: () => void } = {}
+  ): boolean {
+    const request = buildRequestFromCurrentParams();
+    if (!request) {
+      return false;
+    }
+    runSimulation(request, options);
     return true;
   }
 
   return {
     hasInitialSession: initialSession !== null,
+    hasVisitorSimulated,
     activeBasket,
     defaultProfile,
     weeklyBudgetInput,
@@ -236,6 +265,7 @@ export function useBasketSession(
     toggleChecked,
     clearChecked,
     saveCurrentAsDefaultProfile,
+    applySyncedDefaultProfile,
     restoreDefaultProfile,
     clearDefaultProfile,
     isSimulating: simulateMutation.isPending,

@@ -43,9 +43,11 @@ interface SimulatorFormProps {
   customPricesBrl: Record<number, number>;
   onClearCustomPrices: () => void;
   defaultProfile: DefaultProfilePreferences | null;
-  onSaveDefaultProfile: () => void;
+  onSaveDefaultProfile: () => Promise<boolean> | boolean;
   onRestoreDefaultProfile: () => void;
   onClearDefaultProfile: () => void;
+  isAuthenticated?: boolean;
+  onRequestAuthToSyncProfile?: () => void;
   onSubmit: (request: PlanSimulationRequest) => void;
   isLoading: boolean;
   hasResult: boolean;
@@ -67,12 +69,17 @@ export function SimulatorForm({
   onSaveDefaultProfile,
   onRestoreDefaultProfile,
   onClearDefaultProfile,
+  isAuthenticated = false,
+  onRequestAuthToSyncProfile,
   onSubmit,
   isLoading,
   hasResult,
 }: SimulatorFormProps) {
   const [formError, setFormError] = useState<string | null>(null);
-  const [profileSavedNotice, setProfileSavedNotice] = useState(false);
+  const [profileSaveStatus, setProfileSaveStatus] = useState<
+    'idle' | 'saved' | 'sync-failed'
+  >('idle');
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
 
   const selectedGoalMeta = GOAL_METADATA[goal];
   const customPricesCount = Object.keys(customPricesBrl).length;
@@ -142,7 +149,7 @@ export function SimulatorForm({
           title={description}
           aria-pressed={active}
           onClick={() => {
-            setProfileSavedNotice(false);
+            setProfileSaveStatus('idle');
             onToggleTag(tag);
           }}
           className={`rounded-full border px-3 py-1.5 text-xs font-medium transition ${
@@ -157,12 +164,17 @@ export function SimulatorForm({
     });
   }
 
-  function handleSaveDefaultProfileClick() {
+  async function handleSaveDefaultProfileClick() {
     if (!validateInputs()) {
       return;
     }
-    onSaveDefaultProfile();
-    setProfileSavedNotice(true);
+    setIsSavingProfile(true);
+    try {
+      const synced = await Promise.resolve(onSaveDefaultProfile());
+      setProfileSaveStatus(synced ? 'saved' : 'sync-failed');
+    } finally {
+      setIsSavingProfile(false);
+    }
   }
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -445,14 +457,20 @@ export function SimulatorForm({
           </div>
         )}
 
-        {/* Perfil Padrão (local-first pronto para sincronização na conta) */}
+        {/* Perfil Padrão (local-first + sincronização na conta quando autenticado) */}
         <div className="flex flex-col gap-2 rounded-2xl border border-stone-200 bg-stone-50/80 px-3.5 py-3 text-xs sm:flex-row sm:items-center sm:justify-between">
           <div className="space-y-0.5">
             <p className="font-semibold text-stone-800">
               {defaultProfile
-                ? profileSavedNotice && matchesSavedDefault
-                  ? 'Perfil padrão salvo no aparelho — pronto para sincronizar no login.'
-                  : 'Perfil padrão ativo no aparelho (pronto para sincronizar no login).'
+                ? profileSaveStatus === 'sync-failed' && matchesSavedDefault
+                  ? 'Perfil padrão salvo no aparelho, mas não foi possível sincronizar agora com sua conta.'
+                  : profileSaveStatus === 'saved' && matchesSavedDefault
+                    ? isAuthenticated
+                      ? 'Perfil padrão salvo e sincronizado na sua conta.'
+                      : 'Perfil padrão salvo no aparelho — pronto para sincronizar no login.'
+                    : isAuthenticated
+                      ? 'Perfil padrão sincronizado com sua conta.'
+                      : 'Perfil padrão ativo no aparelho (pronto para sincronizar no login).'
                 : 'Salve orçamento, objetivo, meta proteica e restrições como padrão.'}
             </p>
           </div>
@@ -461,11 +479,22 @@ export function SimulatorForm({
             {!matchesSavedDefault && (
               <button
                 type="button"
-                onClick={handleSaveDefaultProfileClick}
-                className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-emerald-200 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-50"
+                disabled={isSavingProfile}
+                onClick={() => void handleSaveDefaultProfileClick()}
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-emerald-200 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <BookmarkCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                Salvar como perfil padrão
+                {isSavingProfile ? 'Salvando...' : 'Salvar como perfil padrão'}
+              </button>
+            )}
+
+            {!isAuthenticated && defaultProfile && onRequestAuthToSyncProfile && (
+              <button
+                type="button"
+                onClick={onRequestAuthToSyncProfile}
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-100"
+              >
+                Entrar para sincronizar
               </button>
             )}
 
@@ -473,7 +502,7 @@ export function SimulatorForm({
               <button
                 type="button"
                 onClick={() => {
-                  setProfileSavedNotice(false);
+                  setProfileSaveStatus('idle');
                   onRestoreDefaultProfile();
                 }}
                 className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 transition hover:bg-stone-100"
@@ -487,7 +516,7 @@ export function SimulatorForm({
               <button
                 type="button"
                 onClick={() => {
-                  setProfileSavedNotice(false);
+                  setProfileSaveStatus('idle');
                   onClearDefaultProfile();
                 }}
                 className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-medium text-stone-600 transition hover:bg-rose-50 hover:text-rose-800"

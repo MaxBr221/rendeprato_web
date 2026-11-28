@@ -1,5 +1,7 @@
+import { useState } from 'react';
 import {
   AlertCircle,
+  Bookmark,
   CheckCircle2,
   Flame,
   Info,
@@ -14,15 +16,31 @@ import type { PlanSimulationResponse } from '../types/api';
 interface BasketSummaryProps {
   result: PlanSimulationResponse;
   onStartNewSimulation?: () => void;
+  isAuthenticated?: boolean;
+  onRequestAuthToSaveWeek?: () => void;
 }
 
-export function BasketSummary({ result, onStartNewSimulation }: BasketSummaryProps) {
+export function BasketSummary({
+  result,
+  onStartNewSimulation,
+  isAuthenticated = false,
+  onRequestAuthToSaveWeek,
+}: BasketSummaryProps) {
+  const [savedWeekFeedback, setSavedWeekFeedback] = useState(false);
   const goalMeta = GOAL_METADATA[result.goal];
   const budgetUsagePct =
     result.weeklyBudgetBrl > 0
       ? Math.min(100, Math.round((result.estimatedTotalBrl / result.weeklyBudgetBrl) * 100))
       : 0;
   const hitProteinTarget = result.estimatedDailyProteinGrams >= result.targetDailyProteinGrams;
+
+  function handleSaveWeekClick() {
+    if (!isAuthenticated) {
+      onRequestAuthToSaveWeek?.();
+      return;
+    }
+    setSavedWeekFeedback(true);
+  }
 
   return (
     <section aria-label="Resumo da cesta simulada" className="space-y-4">
@@ -44,6 +62,16 @@ export function BasketSummary({ result, onStartNewSimulation }: BasketSummaryPro
           >
             {goalMeta.label}
           </span>
+          {onRequestAuthToSaveWeek && (
+            <button
+              type="button"
+              onClick={handleSaveWeekClick}
+              className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-100"
+            >
+              <Bookmark className="h-3.5 w-3.5" aria-hidden="true" />
+              Salvar semana na conta
+            </button>
+          )}
           {onStartNewSimulation && (
             <button
               type="button"
@@ -56,6 +84,16 @@ export function BasketSummary({ result, onStartNewSimulation }: BasketSummaryPro
           )}
         </div>
       </div>
+
+      {savedWeekFeedback && isAuthenticated && (
+        <div
+          role="status"
+          className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-950"
+        >
+          Sessão autenticada ativa — esta Cesta Semanal já está salva neste aparelho e ficará
+          disponível no histórico em nuvem com o módulo de histórico (FRONT-007).
+        </div>
+      )}
 
       {/* Cards de destaque */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">

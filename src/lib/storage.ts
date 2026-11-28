@@ -3,6 +3,7 @@ import type { GoalType, PlanSimulationResponse } from '../types/api';
 const CHECKED_ITEMS_STORAGE_KEY = 'rendeprato:market-checked-items:v1';
 const ACTIVE_BASKET_STORAGE_KEY = 'rendeprato:active-basket:v1';
 const INSTALL_DISMISSED_STORAGE_KEY = 'rendeprato:pwa-install-dismissed:v1';
+const VISITOR_SIMULATED_STORAGE_KEY = 'rendeprato:visitor-simulated:v1';
 
 export interface PersistedBasketSession {
   result: PlanSimulationResponse;
@@ -151,4 +152,12 @@ export function loadInstallPromptDismissed(): boolean {
 
 export function saveInstallPromptDismissed(dismissed: boolean): void {
   writeStorageItem(INSTALL_DISMISSED_STORAGE_KEY, dismissed ? 'true' : null);
+}
+
+export function loadVisitorSimulated(): boolean {
+  return readStorageItem(VISITOR_SIMULATED_STORAGE_KEY) === 'true';
+}
+
+export function saveVisitorSimulated(simulated: boolean): void {
+  writeStorageItem(VISITOR_SIMULATED_STORAGE_KEY, simulated ? 'true' : null);
 }

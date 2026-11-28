@@ -1,10 +1,22 @@
 import type {
+  AuthTokenResponse,
   FoodCategory,
   FoodResponse,
+  LoginRequest,
   PlanSimulationRequest,
   PlanSimulationResponse,
   ProblemDetail,
+  RefreshTokenRequest,
+  RegisterRequest,
+  UpdateUserProfileRequest,
+  UserProfileResponse,
 } from '../types/api';
+import {
+  loadAuthSession,
+  saveAuthSession,
+  toAuthSession,
+  type AuthSession,
+} from './auth-session';
 import { normalizeExclusionTags } from './format';
 
 const DEFAULT_API_BASE_URL = 'http://localhost:8080';
@@ -18,7 +30,13 @@ export function getApiBaseUrl(): string {
   return baseUrl.replace(/\/+$/, '');
 }
 
-export type ApiErrorKind = 'network' | 'validation' | 'business' | 'http';
+export type ApiErrorKind =
+  | 'network'
+  | 'validation'
+  | 'business'
+  | 'auth'
+  | 'conflict'
+  | 'http';
 
 export class ApiError extends Error {
   readonly kind: ApiErrorKind;
@@ -49,6 +67,22 @@ export function isApiError(error: unknown): error is ApiError {
   return error instanceof ApiError;
 }
 
+function classifyHttpError(status: number): ApiErrorKind {
+  switch (status) {
+    case 400:
+      return 'validation';
+    case 401:
+    case 403:
+      return 'auth';
+    case 409:
+      return 'conflict';
+    case 422:
+      return 'business';
+    default:
+      return 'http';
+  }
+}
+
 async function parseProblemDetail(response: Response): Promise<ProblemDetail | undefined> {
   const contentType = response.headers.get('content-type') ?? '';
   if (!contentType.includes('json')) {
@@ -61,6 +95,17 @@ async function parseProblemDetail(response: Response): Promise<ProblemDetail | u
   }
 }
 
+function mergeHeaders(init?: RequestInit): Record<string, string> {
+  const merged = new Headers(init?.headers);
+  if (!merged.has('Accept')) {
+    merged.set('Accept', 'application/json');
+  }
+  if (init?.body && !merged.has('Content-Type')) {
+    merged.set('Content-Type', 'application/json');
+  }
+  return Object.fromEntries(merged.entries());
+}
+
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const url = `${getApiBaseUrl()}${path}`;
   let response: Response;
@@ -68,11 +113,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     response = await fetch(url, {
       ...init,
-      headers: {
-        Accept: 'application/json',
-        ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-        ...init?.headers,
-      },
+      headers: mergeHeaders(init),
     });
   } catch {
     throw new ApiError({
@@ -83,25 +124,90 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
 
   if (!response.ok) {
     const problem = await parseProblemDetail(response);
-    const kind: ApiErrorKind =
-      response.status === 400
-        ? 'validation'
-        : response.status === 422
-          ? 'business'
-          : 'http';
-
     throw new ApiError({
       message:
         problem?.detail ??
         problem?.title ??
         `Erro HTTP ${response.status} ao consultar ${path}.`,
-      kind,
+      kind: classifyHttpError(response.status),
       status: response.status,
       problem,
     });
   }
 
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
   return (await response.json()) as T;
+}
+
+function withBearer(init: RequestInit | undefined, accessToken: string): RequestInit {
+  const headers = new Headers(init?.headers);
+  headers.set('Authorization', `Bearer ${accessToken}`);
+  return {
+    ...init,
+    headers,
+  };
+}
+
+let inFlightRefresh: Promise<AuthSession> | null = null;
+
+async function refreshSessionSingleFlight(): Promise<AuthSession> {
+  if (inFlightRefresh) {
+    return inFlightRefresh;
+  }
+
+  const currentSession = loadAuthSession();
+  if (!currentSession) {
+    throw new ApiError({
+      message: 'Sua sessão expirou. Entre novamente para continuar.',
+      kind: 'auth',
+      status: 401,
+    });
+  }
+
+  inFlightRefresh = (async () => {
+    try {
+      const tokens = await requestJson<AuthTokenResponse>('/api/v1/auth/refresh', {
+        method: 'POST',
+        body: JSON.stringify({ refreshToken: currentSession.refreshToken }),
+      });
+      const updated = toAuthSession(tokens);
+      saveAuthSession(updated);
+      return updated;
+    } catch (error) {
+      if (isApiError(error) && (error.status === 401 || error.status === 403)) {
+        saveAuthSession(null, { expired: true });
+      }
+      throw error;
+    } finally {
+      inFlightRefresh = null;
+    }
+  })();
+
+  return inFlightRefresh;
+}
+
+async function requestAuthorizedJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const session = loadAuthSession();
+  if (!session) {
+    throw new ApiError({
+      message: 'Entre na sua conta para acessar este recurso.',
+      kind: 'auth',
+      status: 401,
+    });
+  }
+
+  try {
+    return await requestJson<T>(path, withBearer(init, session.accessToken));
+  } catch (error) {
+    if (!isApiError(error) || error.status !== 401) {
+      throw error;
+    }
+    const refreshed = await refreshSessionSingleFlight();
+    return requestJson<T>(path, withBearer(init, refreshed.accessToken));
+  }
 }
 
 export const rendePratoApi = {
@@ -125,6 +231,38 @@ export const rendePratoApi = {
   simulatePlan(payload: PlanSimulationRequest): Promise<PlanSimulationResponse> {
     return requestJson<PlanSimulationResponse>('/api/v1/planner/simulate', {
       method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  register(payload: RegisterRequest): Promise<AuthTokenResponse> {
+    return requestJson<AuthTokenResponse>('/api/v1/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  login(payload: LoginRequest): Promise<AuthTokenResponse> {
+    return requestJson<AuthTokenResponse>('/api/v1/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  logout(payload: RefreshTokenRequest): Promise<void> {
+    return requestJson<void>('/api/v1/auth/logout', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getMe(): Promise<UserProfileResponse> {
+    return requestAuthorizedJson<UserProfileResponse>('/api/v1/users/me');
+  },
+
+  updateMe(payload: UpdateUserProfileRequest): Promise<UserProfileResponse> {
+    return requestAuthorizedJson<UserProfileResponse>('/api/v1/users/me', {
+      method: 'PUT',
       body: JSON.stringify(payload),
     });
   },

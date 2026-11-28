@@ -3,6 +3,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
+import { saveAuthSession, toAuthSession } from './lib/auth-session';
 import type { FoodResponse, PlanSimulationResponse } from './types/api';
 
 const MOCK_FOODS: FoodResponse[] = [
@@ -471,6 +472,7 @@ describe('RendePrato App', () => {
     await user.click(
       screen.getByRole('button', { name: /Recalcular cesta da semana|Montar cesta da semana/i })
     );
+    await user.click(screen.getByRole('button', { name: /Continuar testando sem conta/i }));
 
     await waitFor(() => {
       expect(reopenedMarketTabBtn).toHaveAttribute('aria-current', 'page');
@@ -919,5 +921,581 @@ describe('RendePrato App', () => {
     ).not.toBeInTheDocument();
 
     thirdSession.unmount();
+  });
+
+  it('supports Login, Cadastro, transparent password recovery notice, and Minha Conta edit/logout from the header', async () => {
+    const user = userEvent.setup();
+    const userAccount = {
+      id: 9,
+      name: 'Maria Silva',
+      email: 'maria@rendeprato.com.br',
+      role: 'USER' as const,
+      defaultWeeklyBudgetBrl: null,
+      defaultGoal: null,
+      defaultDailyProteinTargetGrams: null,
+      defaultExcludedTags: [],
+      createdAt: '2026-11-27T12:00:00Z',
+    };
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/auth/register')) {
+        return new Response(
+          JSON.stringify({
+            title: 'E-mail ja cadastrado',
+            status: 409,
+            detail: 'Ja existe uma conta para este e-mail.',
+          }),
+          { status: 409, headers: { 'Content-Type': 'application/problem+json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/auth/login')) {
+        const body = JSON.parse(String(init?.body));
+        if (body.password !== 'SenhaForte123') {
+          return new Response(
+            JSON.stringify({
+              title: 'Credenciais invalidas',
+              status: 401,
+              detail: 'E-mail ou senha incorretos.',
+            }),
+            { status: 401, headers: { 'Content-Type': 'application/problem+json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            tokenType: 'Bearer',
+            accessToken: 'jwt-access-9',
+            refreshToken: 'refresh-9',
+            expiresInSeconds: 900,
+            user: userAccount,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/users/me') && (!init?.method || init.method === 'GET')) {
+        return new Response(JSON.stringify(userAccount), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me') && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body));
+        return new Response(JSON.stringify({ ...userAccount, name: body.name }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/auth/logout')) {
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+
+    renderApp();
+
+    // Preserva exatamente 3 abas no rodapé móvel e expõe botão "Entrar" no cabeçalho
+    const mobileNav = screen.getByRole('navigation', { name: /Navegação móvel/i });
+    expect(within(mobileNav).getAllByRole('button')).toHaveLength(3);
+
+    await user.click(screen.getByRole('button', { name: /^Entrar$/i }));
+    const dialog = screen.getByRole('dialog');
+
+    // Testa aba Criar conta e erro 409 mantendo os dados digitados
+    await user.click(within(dialog).getByRole('button', { name: /Criar conta/i }));
+    await user.type(within(dialog).getByLabelText(/Nome completo/i), 'Maria Silva');
+    await user.type(within(dialog).getByLabelText(/E-mail/i), 'maria@rendeprato.com.br');
+    await user.type(within(dialog).getByLabelText(/Senha/i), 'SenhaForte123');
+    await user.click(within(dialog).getByRole('button', { name: /Criar minha conta/i }));
+
+    await waitFor(() => {
+      expect(within(dialog).getByText(/Ja existe uma conta para este e-mail/i)).toBeInTheDocument();
+    });
+    expect(within(dialog).getByLabelText(/Nome completo/i)).toHaveValue('Maria Silva');
+
+    // Testa "Esqueci minha senha" transparente e retorna ao Login
+    await user.click(within(dialog).getByRole('button', { name: /^Entrar$/i }));
+    await user.click(within(dialog).getByRole('button', { name: /Esqueci minha senha/i }));
+    expect(
+      within(dialog).getByText(/redefinição automática por e-mail ainda não está disponível/i)
+    ).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: /Voltar para entrar/i }));
+
+    // Erro 401 com senha errada e depois sucesso com senha certa
+    await user.clear(within(dialog).getByLabelText(/E-mail/i));
+    await user.type(within(dialog).getByLabelText(/E-mail/i), 'maria@rendeprato.com.br');
+    await user.clear(within(dialog).getByLabelText(/Senha/i));
+    await user.type(within(dialog).getByLabelText(/Senha/i), 'errada123');
+    await user.click(within(dialog).getByRole('button', { name: /Entrar na conta/i }));
+
+    await waitFor(() => {
+      expect(within(dialog).getByText(/E-mail ou senha incorretos/i)).toBeInTheDocument();
+    });
+
+    await user.clear(within(dialog).getByLabelText(/Senha/i));
+    await user.type(within(dialog).getByLabelText(/Senha/i), 'SenhaForte123');
+    await user.click(within(dialog).getByRole('button', { name: /Entrar na conta/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    // Cabeçalho mostra o primeiro nome do Usuário; abre Minha Conta, edita nome e faz logout
+    const accountTrigger = screen.getByRole('button', { name: /Minha conta: Maria/i });
+    await user.click(accountTrigger);
+    const accountDialog = screen.getByRole('dialog');
+    expect(within(accountDialog).getByText('maria@rendeprato.com.br')).toBeInTheDocument();
+
+    const nameInput = within(accountDialog).getByLabelText(/Nome de exibição/i);
+    await user.clear(nameInput);
+    await user.type(nameInput, 'Maria Oliveira');
+    await user.click(within(accountDialog).getByRole('button', { name: /Salvar nome/i }));
+
+    await waitFor(() => {
+      expect(within(accountDialog).getByText(/Nome atualizado/i)).toBeInTheDocument();
+    });
+
+    await user.click(within(accountDialog).getByRole('button', { name: /Sair da conta/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /^Entrar$/i })).toBeInTheDocument();
+    });
+    expect(
+      fetchMock.mock.calls.some(([url]) => String(url).endsWith('/api/v1/auth/logout'))
+    ).toBe(true);
+  });
+
+  it('implements Testar Antes de Logar flow: 1 free Cesta Semanal, save/2nd-sim invites, preserving basket on login', async () => {
+    const user = userEvent.setup();
+    const visitorUser = {
+      id: 12,
+      name: 'Carlos Mendes',
+      email: 'carlos@rendeprato.com.br',
+      role: 'USER' as const,
+      defaultWeeklyBudgetBrl: null,
+      defaultGoal: null,
+      defaultDailyProteinTargetGrams: null,
+      defaultExcludedTags: [],
+      createdAt: '2026-11-27T12:00:00Z',
+    };
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/planner/simulate')) {
+        return new Response(JSON.stringify(MOCK_SIMULATION), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/auth/register')) {
+        return new Response(
+          JSON.stringify({
+            tokenType: 'Bearer',
+            accessToken: 'jwt-carlos',
+            refreshToken: 'refresh-carlos',
+            expiresInSeconds: 900,
+            user: visitorUser,
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/users/me')) {
+        return new Response(JSON.stringify(visitorUser), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+
+    renderApp();
+
+    // 1) Visitante simula a 1ª Cesta Semanal livremente sem login
+    await user.click(screen.getByRole('button', { name: /Montar cesta da semana/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Resumo da sua semana')).toBeInTheDocument();
+    });
+
+    // 2) Ao tentar "Salvar semana na conta" no resumo, convida a entrar/criar conta
+    await user.click(screen.getByRole('button', { name: /Salvar semana na conta/i }));
+    const inviteDialog = screen.getByRole('dialog');
+    expect(within(inviteDialog).getByText(/salvar sua Cesta Semanal/i)).toBeInTheDocument();
+    await user.click(within(inviteDialog).getByRole('button', { name: /Fechar janela de conta/i }));
+
+    // 3) Ao ajustar um Preço de Prateleira no Modo Mercado e clicar em "Salvar preços na conta", convida a entrar
+    const marketRegion = screen.getByRole('region', {
+      name: /Modo Mercado - Lista de compras por setor/i,
+    });
+    await user.click(
+      within(marketRegion).getAllByRole('button', { name: /Ajustar preço na prateleira/i })[0]
+    );
+    const priceInput = screen.getByLabelText(/Preço da unidade \(1 kg\)/i);
+    await user.clear(priceInput);
+    await user.type(priceInput, '19,90');
+    await user.click(screen.getByRole('button', { name: 'Aplicar preço' }));
+    await user.click(screen.getByRole('button', { name: /Salvar preços na conta/i }));
+
+    const priceDialog = screen.getByRole('dialog');
+    expect(within(priceDialog).getByText(/Preços de Prateleira/i)).toBeInTheDocument();
+    await user.click(within(priceDialog).getByRole('button', { name: /Fechar janela de conta/i }));
+
+    // 4) Ao tentar uma 2ª simulação como Visitante na aba Simular, exibe convite não-bloqueante com opção de continuar sem conta
+    const mobileNav = screen.getByRole('navigation', { name: /Navegação móvel/i });
+    await user.click(within(mobileNav).getByRole('button', { name: /^Simular$/i }));
+    await user.click(screen.getByRole('button', { name: /Recalcular cesta da semana/i }));
+
+    const secondSimGate = screen.getByRole('region', {
+      name: /Convite para entrar antes de nova simulação/i,
+    });
+    expect(secondSimGate).toBeInTheDocument();
+    await user.click(
+      within(secondSimGate).getByRole('button', { name: /Continuar testando sem conta/i })
+    );
+
+    await waitFor(() => {
+      const simulateCalls = fetchMock.mock.calls.filter(([u]) =>
+        String(u).endsWith('/api/v1/planner/simulate')
+      );
+      expect(simulateCalls).toHaveLength(2);
+    });
+
+    // 5) Criar conta a partir do convite "Salvar semana na conta" preserva integralmente a Cesta Semanal e os preços
+    await user.click(screen.getByRole('button', { name: /Salvar semana na conta/i }));
+    const registerDialog = screen.getByRole('dialog');
+    await user.click(within(registerDialog).getByRole('button', { name: /Criar conta/i }));
+    await user.type(within(registerDialog).getByLabelText(/Nome completo/i), 'Carlos Mendes');
+    await user.type(within(registerDialog).getByLabelText(/E-mail/i), 'carlos@rendeprato.com.br');
+    await user.type(within(registerDialog).getByLabelText(/Senha/i), 'SenhaSegura1');
+    await user.click(within(registerDialog).getByRole('button', { name: /Criar minha conta/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Minha conta: Carlos/i })).toBeInTheDocument();
+    });
+    expect(screen.getByText('Resumo da sua semana')).toBeInTheDocument();
+    expect(screen.getByText(/Preço informado: R\$\s*19,90/i)).toBeInTheDocument();
+  });
+
+  it('synchronizes Perfil Padrão with GET/PUT /api/v1/users/me on login and save without overwriting active Cesta Semanal', async () => {
+    const user = userEvent.setup();
+    let remoteProfile = {
+      id: 15,
+      name: 'Julia Costa',
+      email: 'julia@rendeprato.com.br',
+      role: 'USER' as const,
+      defaultWeeklyBudgetBrl: 220,
+      defaultGoal: 'ECONOMIA_SAUDAVEL' as const,
+      defaultDailyProteinTargetGrams: 95,
+      defaultExcludedTags: ['lactose', 'alto_sodio'],
+      createdAt: '2026-11-27T12:00:00Z',
+    };
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/auth/login')) {
+        return new Response(
+          JSON.stringify({
+            tokenType: 'Bearer',
+            accessToken: 'jwt-julia',
+            refreshToken: 'refresh-julia',
+            expiresInSeconds: 900,
+            user: remoteProfile,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/users/me') && (!init?.method || init.method === 'GET')) {
+        return new Response(JSON.stringify(remoteProfile), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me') && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body));
+        remoteProfile = {
+          ...remoteProfile,
+          name: body.name ?? remoteProfile.name,
+          defaultWeeklyBudgetBrl: body.defaultWeeklyBudgetBrl ?? remoteProfile.defaultWeeklyBudgetBrl,
+          defaultGoal: body.defaultGoal ?? remoteProfile.defaultGoal,
+          defaultDailyProteinTargetGrams:
+            body.defaultDailyProteinTargetGrams ?? remoteProfile.defaultDailyProteinTargetGrams,
+          defaultExcludedTags: body.defaultExcludedTags ?? remoteProfile.defaultExcludedTags,
+        };
+        return new Response(JSON.stringify(remoteProfile), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+
+    renderApp();
+
+    // Faz login na conta que já tem Perfil Padrão no servidor -> hidrata o SimulatorForm sem Cesta Semanal ativa
+    await user.click(screen.getByRole('button', { name: /^Entrar$/i }));
+    const dialog = screen.getByRole('dialog');
+    await user.type(within(dialog).getByLabelText(/E-mail/i), 'julia@rendeprato.com.br');
+    await user.type(within(dialog).getByLabelText(/Senha/i), 'SenhaJulia123');
+    await user.click(within(dialog).getByRole('button', { name: /Entrar na conta/i }));
+
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Orçamento semanal/i)).toHaveValue('220,00');
+    });
+    expect(screen.getByRole('radio', { name: /Economia Saudável/i })).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
+    expect(screen.getByLabelText(/Meta diária de proteína/i)).toHaveValue(95);
+    expect(screen.getByRole('button', { name: 'Sem lactose' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    expect(screen.getByRole('button', { name: /Baixo sódio/i })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+
+    // Atualiza o orçamento e salva como Perfil Padrão -> sincroniza PUT /api/v1/users/me
+    const budgetInput = screen.getByLabelText(/Orçamento semanal/i);
+    await user.clear(budgetInput);
+    await user.type(budgetInput, '260,00');
+    await user.click(screen.getByRole('button', { name: /Salvar como perfil padrão/i }));
+
+    await waitFor(() => {
+      const putCall = fetchMock.mock.calls.find(
+        ([u, init]) => String(u).endsWith('/api/v1/users/me') && init?.method === 'PUT'
+      );
+      expect(putCall).toBeDefined();
+      expect(JSON.parse(String(putCall![1]?.body))).toMatchObject({
+        name: 'Julia Costa',
+        defaultWeeklyBudgetBrl: 260,
+        defaultGoal: 'ECONOMIA_SAUDAVEL',
+      });
+    });
+  });
+
+  it('shows expired session banner and opens login modal when refresh fails with 401', async () => {
+    const user = userEvent.setup();
+    saveAuthSession(
+      toAuthSession({
+        tokenType: 'Bearer',
+        accessToken: 'expired-jwt',
+        refreshToken: 'expired-refresh',
+        expiresInSeconds: 900,
+        user: {
+          id: 21,
+          name: 'Marcos Silva',
+          email: 'marcos@rendeprato.com.br',
+          role: 'USER',
+          defaultWeeklyBudgetBrl: null,
+          defaultGoal: null,
+          defaultDailyProteinTargetGrams: null,
+          defaultExcludedTags: [],
+          createdAt: '2026-11-27T12:00:00Z',
+        },
+      })
+    );
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/users/me')) {
+        return new Response(JSON.stringify({ title: 'Nao autorizado', status: 401 }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/problem+json' },
+        });
+      }
+      if (url.endsWith('/api/v1/auth/refresh')) {
+        return new Response(JSON.stringify({ title: 'Sessao expirada', status: 401 }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/problem+json' },
+        });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+
+    renderApp();
+
+    const alertBanner = await screen.findByRole('alert');
+    expect(alertBanner).toHaveTextContent(/Sua sessão expirou/i);
+
+    await user.click(within(alertBanner).getByRole('button', { name: /Entrar novamente/i }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveTextContent(/Sua sessão expirou\. Entre novamente/i);
+  });
+
+  it('displays complete Perfil Padrão in Minha Conta and preserves default fields when updating name', async () => {
+    const user = userEvent.setup();
+    const remoteUser = {
+      id: 30,
+      name: 'Julia Costa',
+      email: 'julia@rendeprato.com.br',
+      role: 'USER' as const,
+      defaultWeeklyBudgetBrl: 220,
+      defaultGoal: 'ECONOMIA_SAUDAVEL' as const,
+      defaultDailyProteinTargetGrams: 95,
+      defaultExcludedTags: ['lactose', 'alto_sodio'],
+      createdAt: '2026-11-27T12:00:00Z',
+    };
+
+    saveAuthSession(
+      toAuthSession({
+        tokenType: 'Bearer',
+        accessToken: 'valid-jwt-30',
+        refreshToken: 'valid-refresh-30',
+        expiresInSeconds: 900,
+        user: remoteUser,
+      })
+    );
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/users/me') && (!init?.method || init.method === 'GET')) {
+        return new Response(JSON.stringify(remoteUser), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me') && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body));
+        return new Response(
+          JSON.stringify({
+            ...remoteUser,
+            name: body.name,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+
+    renderApp();
+
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Orçamento semanal/i)).toHaveValue('220,00');
+    });
+
+    await user.click(screen.getByRole('button', { name: /Minha conta: Julia/i }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveTextContent('R$ 220,00');
+    expect(dialog).toHaveTextContent('Economia Saudável');
+    expect(dialog).toHaveTextContent('95g proteína/dia');
+    expect(dialog).toHaveTextContent('Restrições: Lactose, Alto sódio');
+
+    const nameInput = within(dialog).getByLabelText(/Nome de exibição/i);
+    await user.clear(nameInput);
+    await user.type(nameInput, 'Julia Santos');
+    await user.click(within(dialog).getByRole('button', { name: /Salvar nome/i }));
+
+    await waitFor(() => {
+      expect(within(dialog).getByText(/Nome atualizado com sucesso/i)).toBeInTheDocument();
+    });
+
+    const putCall = fetchMock.mock.calls.find(
+      ([u, init]) => String(u).endsWith('/api/v1/users/me') && init?.method === 'PUT'
+    );
+    expect(putCall).toBeDefined();
+    expect(JSON.parse(String(putCall![1]?.body))).toEqual({
+      name: 'Julia Santos',
+      defaultWeeklyBudgetBrl: 220,
+      defaultGoal: 'ECONOMIA_SAUDAVEL',
+      defaultDailyProteinTargetGrams: 95,
+      defaultExcludedTags: ['lactose', 'alto_sodio'],
+    });
+  });
+
+  it('keeps /users/me sync intact across re-renders and reports sync failure on Salvar como perfil padrão', async () => {
+    const user = userEvent.setup();
+    const remoteUser = {
+      id: 42,
+      name: 'Rafael Lima',
+      email: 'rafael@rendeprato.com.br',
+      role: 'USER' as const,
+      defaultWeeklyBudgetBrl: 240,
+      defaultGoal: 'HIPERTROFIA' as const,
+      defaultDailyProteinTargetGrams: 140,
+      defaultExcludedTags: ['gluten'],
+      createdAt: '2026-11-27T12:00:00Z',
+    };
+
+    let resolveGetMe: ((res: Response) => void) | null = null;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/auth/login')) {
+        return new Response(
+          JSON.stringify({
+            tokenType: 'Bearer',
+            accessToken: 'jwt-rafael',
+            refreshToken: 'refresh-rafael',
+            expiresInSeconds: 900,
+            user: {
+              ...remoteUser,
+              defaultWeeklyBudgetBrl: null,
+              defaultGoal: null,
+              defaultDailyProteinTargetGrams: null,
+              defaultExcludedTags: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/users/me') && (!init?.method || init.method === 'GET')) {
+        return new Promise<Response>((resolve) => {
+          resolveGetMe = resolve;
+        });
+      }
+      if (url.endsWith('/api/v1/users/me') && init?.method === 'PUT') {
+        return new Response(JSON.stringify({ title: 'Erro no servidor', status: 500 }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/problem+json' },
+        });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+
+    renderApp();
+
+    await user.click(screen.getByRole('button', { name: /^Entrar$/i }));
+    const dialog = screen.getByRole('dialog');
+    await user.type(within(dialog).getByLabelText(/E-mail/i), 'rafael@rendeprato.com.br');
+    await user.type(within(dialog).getByLabelText(/Senha/i), 'SenhaRafael123');
+    await user.click(within(dialog).getByRole('button', { name: /Entrar na conta/i }));
+
+    await waitFor(() => {
+      expect(resolveGetMe).not.toBeNull();
+    });
+
+    // Provoca re-renderização no session/App antes do GET /users/me responder
+    await user.click(screen.getByRole('button', { name: 'Sem carne' }));
+
+    resolveGetMe!(
+      new Response(JSON.stringify(remoteUser), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Orçamento semanal/i)).toHaveValue('240,00');
+    });
+    expect(screen.getByRole('button', { name: 'Sem glúten' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+
+    // Altera o orçamento e simula falha 500 ao salvar Perfil Padrão remoto
+    const budgetInput = screen.getByLabelText(/Orçamento semanal/i);
+    await user.clear(budgetInput);
+    await user.type(budgetInput, '290,00');
+    await user.click(screen.getByRole('button', { name: /Salvar como perfil padrão/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          /Perfil padrão salvo no aparelho, mas não foi possível sincronizar agora com sua conta\./i
+        )
+      ).toBeInTheDocument();
+    });
+    expect(
+      screen.queryByText(/Perfil padrão salvo e sincronizado na sua conta\./i)
+    ).not.toBeInTheDocument();
   });
 });

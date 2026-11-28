@@ -24,6 +24,7 @@ import {
 } from '../lib/format';
 import type { FoodCategory, FoodResponse } from '../types/api';
 import { ApiErrorAlert, LoadingCardsSkeleton } from './ApiFeedback';
+import { SavedPricesNotice, SavePricesButton } from './SavePricesControl';
 
 interface CatalogSectionProps {
   excludedTags?: string[];
@@ -31,6 +32,8 @@ interface CatalogSectionProps {
   onSetCustomPrice: (foodId: number, price: number) => void;
   onRemoveCustomPrice: (foodId: number) => void;
   onGoToSimulator: () => void;
+  isAuthenticated?: boolean;
+  onRequestAuthToSavePrices?: () => void;
 }
 
 export function CatalogSection({
@@ -39,6 +42,8 @@ export function CatalogSection({
   onSetCustomPrice,
   onRemoveCustomPrice,
   onGoToSimulator,
+  isAuthenticated = false,
+  onRequestAuthToSavePrices,
 }: CatalogSectionProps) {
   const [selectedCategory, setSelectedCategory] = useState<FoodCategory | undefined>(
     undefined
@@ -48,6 +53,7 @@ export function CatalogSection({
   const [editingFoodId, setEditingFoodId] = useState<number | null>(null);
   const [priceDraft, setPriceDraft] = useState('');
   const [priceError, setPriceError] = useState<string | null>(null);
+  const [savedPricesFeedback, setSavedPricesFeedback] = useState(false);
 
   const activeExcludedTags = useMemo(
     () => (applyUserFilters ? excludedTags : []),
@@ -109,16 +115,30 @@ export function CatalogSection({
               para a próxima simulação.
             </span>
           </div>
-          <button
-            type="button"
-            onClick={onGoToSimulator}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-800"
-          >
-            Simular com estes preços
-            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <SavePricesButton
+              isAuthenticated={isAuthenticated}
+              onRequestAuth={onRequestAuthToSavePrices}
+              onSaveLocalNotice={() => setSavedPricesFeedback(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-3 py-2 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
+            />
+            <button
+              type="button"
+              onClick={onGoToSimulator}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-800"
+            >
+              Simular com estes preços
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
         </div>
       )}
+
+      <SavedPricesNotice
+        visible={savedPricesFeedback && customPricesCount > 0}
+        isAuthenticated={isAuthenticated}
+        className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-medium text-emerald-900"
+      />
 
       {/* Bloco 1: Ranking Proteína por Real */}
       <section aria-label="Ranking de proteína por Real" className="space-y-3">
