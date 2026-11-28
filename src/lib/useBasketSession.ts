@@ -17,10 +17,17 @@ import {
   type UserPreferencesPort,
 } from './user-preferences';
 import type {
+  FoodSubstitutionOptionResponse,
   GoalType,
   PlanSimulationRequest,
   PlanSimulationResponse,
 } from '../types/api';
+import {
+  applyBasketSubstitutionWithHistory,
+  sumAccumulatedSavings,
+  undoBasketSubstitution,
+  type BasketSubstitutionRecord,
+} from './substitutions';
 
 export type SimulationMode = 'new' | 'recalculate';
 
@@ -39,9 +46,20 @@ export function useBasketSession(
   const initialSeed =
     initialSession ?? (defaultProfile ? toDefaultProfileFormFields(defaultProfile) : null);
 
-  const [activeBasket, setActiveBasket] = useState<PlanSimulationResponse | null>(
-    () => initialSession?.result ?? null
+  const [basketSnapshot, setBasketSnapshot] = useState<{
+    result: PlanSimulationResponse;
+    appliedSubstitutions: BasketSubstitutionRecord[];
+  } | null>(() =>
+    initialSession
+      ? {
+          result: initialSession.result,
+          appliedSubstitutions: initialSession.appliedSubstitutions ?? [],
+        }
+      : null
   );
+  const activeBasket = basketSnapshot?.result ?? null;
+  const appliedSubstitutions = basketSnapshot?.appliedSubstitutions ?? [];
+  const accumulatedSavingsBrl = sumAccumulatedSavings(appliedSubstitutions);
   const [weeklyBudgetInput, setWeeklyBudgetInput] = useState(
     () => initialSeed?.weeklyBudgetInput ?? '130,00'
   );
@@ -69,20 +87,21 @@ export function useBasketSession(
   }, [checkedFoodIds]);
 
   useEffect(() => {
-    if (!activeBasket) {
+    if (!basketSnapshot) {
       return;
     }
     saveActiveBasketSession({
-      result: activeBasket,
+      result: basketSnapshot.result,
       weeklyBudgetInput,
       goal,
       proteinTargetInput,
       excludedTags,
       customPricesBrl,
       lastSimulatedCustomPrices,
+      appliedSubstitutions: basketSnapshot.appliedSubstitutions,
     });
   }, [
-    activeBasket,
+    basketSnapshot,
     weeklyBudgetInput,
     goal,
     proteinTargetInput,
@@ -131,6 +150,62 @@ export function useBasketSession(
   const clearChecked = useCallback(() => {
     setCheckedFoodIds([]);
   }, []);
+
+  const applySubstitution = useCallback(
+    (sourceFoodId: number, option: FoodSubstitutionOptionResponse) => {
+      setBasketSnapshot((prev) => {
+        if (!prev) {
+          return prev;
+        }
+        const next = applyBasketSubstitutionWithHistory(
+          prev.result,
+          prev.appliedSubstitutions,
+          sourceFoodId,
+          option
+        );
+        return {
+          result: next.basket,
+          appliedSubstitutions: next.history,
+        };
+      });
+      setCheckedFoodIds((prev) =>
+        prev.filter((id) => id !== sourceFoodId && id !== option.foodId)
+      );
+    },
+    []
+  );
+
+  const undoSubstitution = useCallback(
+    (recordId: string) => {
+      const targetRecord = basketSnapshot?.appliedSubstitutions.find(
+        (entry) => entry.id === recordId
+      );
+      setBasketSnapshot((prev) => {
+        if (!prev) {
+          return prev;
+        }
+        const next = undoBasketSubstitution(
+          prev.result,
+          prev.appliedSubstitutions,
+          recordId
+        );
+        return {
+          result: next.basket,
+          appliedSubstitutions: next.history,
+        };
+      });
+      if (targetRecord) {
+        setCheckedFoodIds((prev) =>
+          prev.filter(
+            (id) =>
+              id !== targetRecord.targetFoodId &&
+              id !== targetRecord.previousSourceItem.foodId
+          )
+        );
+      }
+    },
+    [basketSnapshot?.appliedSubstitutions]
+  );
 
   const saveCurrentAsDefaultProfile = useCallback((): DefaultProfilePreferences | null => {
     const parsed = parseDefaultProfileFromInputs({
@@ -195,7 +270,7 @@ export function useBasketSession(
 
     simulateMutation.mutate(request, {
       onSuccess: (data) => {
-        setActiveBasket(data);
+        setBasketSnapshot({ result: data, appliedSubstitutions: [] });
         setLastSimulatedCustomPrices(snapshotCustomPrices);
         saveVisitorSimulated(true);
         setHasVisitorSimulated(true);
@@ -246,6 +321,8 @@ export function useBasketSession(
     hasInitialSession: initialSession !== null,
     hasVisitorSimulated,
     activeBasket,
+    appliedSubstitutions,
+    accumulatedSavingsBrl,
     defaultProfile,
     weeklyBudgetInput,
     setWeeklyBudgetInput,
@@ -264,6 +341,8 @@ export function useBasketSession(
     checkedFoodIds,
     toggleChecked,
     clearChecked,
+    applySubstitution,
+    undoSubstitution,
     saveCurrentAsDefaultProfile,
     applySyncedDefaultProfile,
     restoreDefaultProfile,

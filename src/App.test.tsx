@@ -1498,4 +1498,454 @@ describe('RendePrato App', () => {
       screen.queryByText(/Perfil padrão salvo e sincronizado na sua conta\./i)
     ).not.toBeInTheDocument();
   });
+
+  it('compares cheaper equivalent options honoring Preços de Prateleira and Restrição Alimentar, swaps in 1 click, and persists across reload', async () => {
+    const user = userEvent.setup();
+    const initialBasket: PlanSimulationResponse = {
+      goal: 'HIPERTROFIA',
+      weeklyBudgetBrl: 130,
+      estimatedTotalBrl: 56.78,
+      remainingBudgetBrl: 73.22,
+      targetDailyProteinGrams: 110,
+      estimatedDailyProteinGrams: 112,
+      estimatedDailyCalories: 1477,
+      shoppingList: [
+        MOCK_SIMULATION.shoppingList[0],
+        MOCK_SIMULATION.shoppingList[1],
+      ],
+      notes: [],
+    };
+
+    const foodsWithLactoseOption = [
+      ...MOCK_FOODS,
+      {
+        id: 9,
+        name: 'Queijo minas frescal',
+        category: 'PROTEINA' as const,
+        marketSection: 'LATICINIOS' as const,
+        unitLabel: '400g',
+        unitGrams: 400,
+        defaultPriceBrl: 8.5,
+        kcalPer100g: 260,
+        proteinPer100g: 18,
+        carbsPer100g: 3,
+        fatPer100g: 20,
+        fiberPer100g: 0,
+        proteinPerReal: 8.47,
+        restrictionTags: ['lactose'],
+      },
+    ];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/planner/simulate')) {
+        return new Response(JSON.stringify(initialBasket), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/planner/substitutions')) {
+        return new Response(JSON.stringify({ title: 'Not Found', status: 404 }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/problem+json' },
+        });
+      }
+      if (url.includes('/api/v1/foods')) {
+        return new Response(JSON.stringify(foodsWithLactoseOption), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+
+    const firstRender = renderApp();
+
+    // Seleciona restrição "Sem lactose" e ajusta Preço de Prateleira de Soja no Catálogo para R$ 6,50
+    await user.click(screen.getByRole('button', { name: 'Sem lactose' }));
+    await user.click(screen.getByRole('button', { name: /Montar cesta da semana/i }));
+
+    await screen.findByLabelText(/Resumo da cesta simulada/i);
+
+    // Ajusta preço da Soja no Catálogo para R$ 6,50 e volta para o Modo Mercado
+    await user.click(screen.getByRole('button', { name: /^Catálogo$/i }));
+    const catalogSection = await screen.findByLabelText(/Catálogo de alimentos/i);
+    await within(catalogSection).findByText('Proteína de soja texturizada');
+    const soyCard = within(catalogSection)
+      .getByText('Proteína de soja texturizada')
+      .closest('article') as HTMLElement;
+    await user.click(
+      within(soyCard).getByRole('button', { name: /Personalizar preço/i })
+    );
+    const catalogPriceInput = screen.getByLabelText(
+      /Preço personalizado para Proteína de soja texturizada/i
+    );
+    await user.clear(catalogPriceInput);
+    await user.type(catalogPriceInput, '6,50');
+    await user.click(within(soyCard).getByRole('button', { name: 'Salvar' }));
+
+    await user.click(
+      within(
+        screen.getByRole('navigation', { name: /Navegação principal/i })
+      ).getByRole('button', { name: /Mercado/i })
+    );
+
+    // Marca Peito de frango como pego para validar que após trocar o substituto inicia desmarcado
+    await user.click(
+      screen.getByRole('checkbox', { name: /Marcar Peito de frango sem pele no carrinho/i })
+    );
+
+    const chickenRow = screen
+      .getByText('Peito de frango sem pele')
+      .closest('li') as HTMLElement;
+
+    await user.click(
+      within(chickenRow).getByRole('button', { name: /Trocar por opção mais barata/i })
+    );
+
+    const comparisonPanel = await screen.findByRole('region', {
+      name: /Opções econômicas para Peito de frango sem pele/i,
+    });
+
+    // Opção com lactose não pode aparecer; Soja com Preço de Prateleira R$ 6,50 (3x = R$ 19,50) sim
+    expect(within(comparisonPanel).queryByText(/Queijo minas/i)).not.toBeInTheDocument();
+    expect(within(comparisonPanel).getByText('Proteína de soja texturizada')).toBeInTheDocument();
+    expect(within(comparisonPanel).getByText(/3x pacote 400g/i)).toBeInTheDocument();
+    expect(within(comparisonPanel).getByText(/Economia de R\$ 24,30/i)).toBeInTheDocument();
+    expect(within(comparisonPanel).getByText(/55,5%/i)).toBeInTheDocument();
+    expect(within(comparisonPanel).getByText(/-40,0 g prot/i)).toBeInTheDocument();
+    expect(within(comparisonPanel).getByText(/\+852 kcal/i)).toBeInTheDocument();
+
+    await user.click(
+      within(comparisonPanel).getByRole('button', { name: /Trocar por esta/i })
+    );
+
+    // Resumo atualizado: R$ 19,50 + R$ 12,98 = R$ 32,48 | 106,3 g/dia | 1.599 kcal/dia
+    const summary = screen.getByLabelText(/Resumo da cesta simulada/i);
+    expect(summary).toHaveTextContent('R$ 32,48');
+    expect(summary).toHaveTextContent('106,3g');
+    expect(summary).toHaveTextContent('1.599 kcal');
+
+    // Novo item aparece no Modo Mercado e inicia desmarcado no carrinho
+    expect(screen.queryByText('Peito de frango sem pele')).not.toBeInTheDocument();
+    const soyCheckbox = screen.getByRole('checkbox', {
+      name: /Marcar Proteína de soja texturizada no carrinho/i,
+    });
+    expect(soyCheckbox).toHaveAttribute('aria-checked', 'false');
+
+    // Persiste após recarregar a página
+    firstRender.unmount();
+    renderApp();
+    expect(screen.getByLabelText(/Resumo da cesta simulada/i)).toHaveTextContent('R$ 32,48');
+    expect(screen.getByText('Proteína de soja texturizada')).toBeInTheDocument();
+  });
+
+  it('merges quantity and totals without duplicating items when substitute is already in Cesta Semanal', async () => {
+    const user = userEvent.setup();
+    const basketWithSoy: PlanSimulationResponse = {
+      goal: 'HIPERTROFIA',
+      weeklyBudgetBrl: 130,
+      estimatedTotalBrl: 51.7,
+      remainingBudgetBrl: 78.3,
+      targetDailyProteinGrams: 120,
+      estimatedDailyProteinGrams: 120,
+      estimatedDailyCalories: 646,
+      shoppingList: [
+        MOCK_SIMULATION.shoppingList[0],
+        {
+          foodId: 8,
+          name: 'Proteína de soja texturizada',
+          category: 'PROTEINA',
+          marketSection: 'Mercearia',
+          quantity: 1,
+          unitLabel: 'pacote 400g',
+          unitPriceBrl: 7.9,
+          totalPriceBrl: 7.9,
+          totalProteinGrams: 200,
+          totalCalories: 1344,
+        },
+      ],
+      notes: [],
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/planner/simulate')) {
+        return new Response(JSON.stringify(basketWithSoy), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/planner/substitutions')) {
+        return new Response(
+          JSON.stringify({
+            sourceFoodId: 1,
+            options: [
+              {
+                foodId: 8,
+                name: 'Proteína de soja texturizada',
+                category: 'PROTEINA',
+                marketSection: 'Mercearia',
+                suggestedQuantity: 3,
+                unitLabel: 'pacote 400g',
+                unitPriceBrl: 7.9,
+                totalPriceBrl: 23.7,
+                totalProteinGrams: 600,
+                totalCalories: 4032,
+                savingsBrl: 20.1,
+                savingsPct: 45.9,
+                proteinDeltaGrams: -40,
+                caloriesDelta: 852,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+
+    renderApp();
+
+    await user.click(screen.getByRole('button', { name: /Montar cesta da semana/i }));
+    await screen.findByLabelText(/Resumo da cesta simulada/i);
+
+    const chickenRow = screen
+      .getByText('Peito de frango sem pele')
+      .closest('li') as HTMLElement;
+    await user.click(
+      within(chickenRow).getByRole('button', { name: /Trocar por opção mais barata/i })
+    );
+
+    const panel = await screen.findByRole('region', {
+      name: /Opções econômicas para Peito de frango sem pele/i,
+    });
+    await user.click(within(panel).getByRole('button', { name: /Trocar por esta/i }));
+
+    // Soja agora aparece uma única vez, mesclada para 4x pacote 400g e R$ 31,60
+    const soyHeadings = screen.getAllByText('Proteína de soja texturizada');
+    expect(soyHeadings).toHaveLength(1);
+    const mergedRow = soyHeadings[0].closest('li') as HTMLElement;
+    expect(mergedRow).toHaveTextContent('4x pacote 400g');
+    expect(mergedRow).toHaveTextContent('R$ 31,60');
+  });
+
+  it('shows recoverable error state when querying substitutions fails offline and empty state when already cheapest', async () => {
+    const user = userEvent.setup();
+    let failSubs = true;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/planner/simulate')) {
+        return new Response(JSON.stringify(MOCK_SIMULATION), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/planner/substitutions')) {
+        if (failSubs) {
+          throw new TypeError('Failed to fetch');
+        }
+        return new Response(
+          JSON.stringify({ sourceFoodId: 1, options: [] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+
+    renderApp();
+
+    await user.click(screen.getByRole('button', { name: /Montar cesta da semana/i }));
+    await screen.findByLabelText(/Resumo da cesta simulada/i);
+
+    const chickenRow = screen
+      .getByText('Peito de frango sem pele')
+      .closest('li') as HTMLElement;
+    await user.click(
+      within(chickenRow).getByRole('button', { name: /Trocar por opção mais barata/i })
+    );
+
+    const panel = await screen.findByRole('region', {
+      name: /Opções econômicas para Peito de frango sem pele/i,
+    });
+    await waitFor(() => {
+      expect(
+        within(panel).getByRole('button', { name: /Tentar conectar novamente/i })
+      ).toBeInTheDocument();
+    });
+
+    failSubs = false;
+    await user.click(
+      within(panel).getByRole('button', { name: /Tentar conectar novamente/i })
+    );
+
+    await waitFor(() => {
+      expect(
+        within(panel).getByText(
+          /Este item já é a opção mais econômica equivalente dentro das suas restrições/i
+        )
+      ).toBeInTheDocument();
+    });
+  });
+
+  it('tracks accumulated savings in summary, supports Desfazer troca after reload, and clears swaps on server recalculation', async () => {
+    const user = userEvent.setup();
+    const soyInitialItem = {
+      foodId: 8,
+      name: 'Proteína de soja texturizada',
+      category: 'PROTEINA' as const,
+      marketSection: 'Mercearia',
+      quantity: 1,
+      unitLabel: 'pacote 400g',
+      unitPriceBrl: 7.9,
+      totalPriceBrl: 7.9,
+      totalProteinGrams: 200,
+      totalCalories: 1344,
+    };
+
+    const initialBasket: PlanSimulationResponse = {
+      goal: 'HIPERTROFIA',
+      weeklyBudgetBrl: 130,
+      estimatedTotalBrl: 64.68,
+      remainingBudgetBrl: 65.32,
+      targetDailyProteinGrams: 130,
+      estimatedDailyProteinGrams: 140.6,
+      estimatedDailyCalories: 1669,
+      shoppingList: [
+        MOCK_SIMULATION.shoppingList[0],
+        soyInitialItem,
+        MOCK_SIMULATION.shoppingList[1],
+      ],
+      notes: [],
+    };
+
+    let simulationCount = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/planner/simulate')) {
+        simulationCount += 1;
+        if (simulationCount === 1) {
+          return new Response(JSON.stringify(initialBasket), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            ...initialBasket,
+            estimatedTotalBrl: 61.7,
+            remainingBudgetBrl: 68.3,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/planner/substitutions')) {
+        return new Response(
+          JSON.stringify({
+            sourceFoodId: 1,
+            options: [
+              {
+                foodId: 8,
+                name: 'Proteína de soja texturizada',
+                category: 'PROTEINA',
+                marketSection: 'Mercearia',
+                suggestedQuantity: 3,
+                unitLabel: 'pacote 400g',
+                unitPriceBrl: 7.9,
+                totalPriceBrl: 23.7,
+                totalProteinGrams: 600,
+                totalCalories: 4032,
+                savingsBrl: 20.1,
+                savingsPct: 45.9,
+                proteinDeltaGrams: -40,
+                caloriesDelta: 852,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+
+    const firstRender = renderApp();
+
+    await user.click(screen.getByRole('button', { name: /Montar cesta da semana/i }));
+    await screen.findByLabelText(/Resumo da cesta simulada/i);
+
+    const applyChickenSwap = async () => {
+      const chickenRow = screen
+        .getByText('Peito de frango sem pele')
+        .closest('li') as HTMLElement;
+      await user.click(
+        within(chickenRow).getByRole('button', { name: /Trocar por opção mais barata/i })
+      );
+      const panel = await screen.findByRole('region', {
+        name: /Opções econômicas para Peito de frango sem pele/i,
+      });
+      await user.click(within(panel).getByRole('button', { name: /Trocar por esta/i }));
+    };
+
+    await applyChickenSwap();
+
+    // Economia acumulada aparece no resumo (R$ 20,10) e persiste após reload
+    expect(screen.getByLabelText(/Resumo da cesta simulada/i)).toHaveTextContent(
+      /Economia acumulada com Trocas Econômicas:\s*R\$\s*20,10/i
+    );
+
+    firstRender.unmount();
+    renderApp();
+
+    expect(screen.getByLabelText(/Resumo da cesta simulada/i)).toHaveTextContent(
+      /Economia acumulada com Trocas Econômicas:\s*R\$\s*20,10/i
+    );
+    const mergedRow = screen
+      .getByText('Proteína de soja texturizada')
+      .closest('li') as HTMLElement;
+    expect(mergedRow).toHaveTextContent(/Mesclado via Troca Econômica/i);
+    await user.click(within(mergedRow).getByRole('button', { name: /Desfazer troca/i }));
+
+    // Restaura exatamente Peito de frango e Soja (1x) + total original R$ 64,68 e garante ambos desmarcados no carrinho
+    expect(screen.getByText('Peito de frango sem pele')).toBeInTheDocument();
+    expect(
+      screen.getByRole('checkbox', {
+        name: /Marcar Peito de frango sem pele no carrinho/i,
+      })
+    ).toHaveAttribute('aria-checked', 'false');
+    expect(
+      screen.getByText('Proteína de soja texturizada').closest('li')
+    ).toHaveTextContent('1x pacote 400g');
+    const summaryAfterUndo = screen.getByLabelText(/Resumo da cesta simulada/i);
+    expect(summaryAfterUndo).toHaveTextContent('R$ 64,68');
+    expect(summaryAfterUndo).not.toHaveTextContent(/Economia acumulada/i);
+
+    // Reaplica a troca e depois recalcula no servidor -> histórico e banner são limpos
+    await applyChickenSwap();
+    expect(screen.getByLabelText(/Resumo da cesta simulada/i)).toHaveTextContent(
+      /Economia acumulada com Trocas Econômicas:\s*R\$\s*20,10/i
+    );
+
+    const riceRow = screen.getByText('Arroz branco tipo 1 cru').closest('li') as HTMLElement;
+    await user.click(
+      within(riceRow).getByRole('button', { name: /Ajustar preço na prateleira/i })
+    );
+    const riceInput = within(riceRow).getByRole('textbox');
+    await user.clear(riceInput);
+    await user.type(riceInput, '5,00');
+    await user.click(within(riceRow).getByRole('button', { name: 'Aplicar preço' }));
+    await user.click(
+      screen.getByRole('button', { name: /Recalcular cesta com novos preços/i })
+    );
+
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Resumo da cesta simulada/i)).toHaveTextContent(
+        'R$ 61,70'
+      );
+    });
+    expect(screen.getByLabelText(/Resumo da cesta simulada/i)).not.toHaveTextContent(
+      /Economia acumulada/i
+    );
+    expect(screen.queryByRole('button', { name: /Desfazer troca/i })).not.toBeInTheDocument();
+  });
 });

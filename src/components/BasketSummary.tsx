@@ -15,6 +15,8 @@ import type { PlanSimulationResponse } from '../types/api';
 
 interface BasketSummaryProps {
   result: PlanSimulationResponse;
+  appliedSubstitutionsCount?: number;
+  accumulatedSavingsBrl?: number;
   onStartNewSimulation?: () => void;
   isAuthenticated?: boolean;
   onRequestAuthToSaveWeek?: () => void;
@@ -22,6 +24,8 @@ interface BasketSummaryProps {
 
 export function BasketSummary({
   result,
+  appliedSubstitutionsCount = 0,
+  accumulatedSavingsBrl = 0,
   onStartNewSimulation,
   isAuthenticated = false,
   onRequestAuthToSaveWeek,
@@ -92,6 +96,22 @@ export function BasketSummary({
         >
           Sessão autenticada ativa — esta Cesta Semanal já está salva neste aparelho e ficará
           disponível no histórico em nuvem com o módulo de histórico (FRONT-007).
+        </div>
+      )}
+
+      {accumulatedSavingsBrl > 0 && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-950"
+        >
+          <span>
+            Economia acumulada com Trocas Econômicas:{' '}
+            <strong className="text-emerald-800">{formatBrl(accumulatedSavingsBrl)}</strong>
+          </span>
+          <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-900">
+            {appliedSubstitutionsCount}{' '}
+            {appliedSubstitutionsCount === 1 ? 'troca aplicada' : 'trocas aplicadas'}
+          </span>
         </div>
       )}
 

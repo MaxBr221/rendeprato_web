@@ -130,3 +130,38 @@ export interface ProblemDetail {
   instance?: string;
   errors?: string[];
 }
+
+export interface FindSubstitutionsRequest {
+  sourceFoodId: number;
+  sourceQuantity: number;
+  sourceUnitPriceBrl?: number;
+  sourceCategory?: FoodCategory;
+  sourceTotalPriceBrl: number;
+  sourceTotalProteinGrams: number;
+  sourceTotalCalories: number;
+  goal: GoalType;
+  excludedTags?: string[];
+  customPricesBrl?: Record<number, number>;
+}
+
+export interface FoodSubstitutionOptionResponse {
+  foodId: number;
+  name: string;
+  category: FoodCategory;
+  marketSection: string;
+  suggestedQuantity: number;
+  unitLabel: string;
+  unitPriceBrl: number;
+  totalPriceBrl: number;
+  totalProteinGrams: number;
+  totalCalories: number;
+  savingsBrl: number;
+  savingsPct: number;
+  proteinDeltaGrams: number;
+  caloriesDelta: number;
+}
+
+export interface FoodSubstitutionsResponse {
+  sourceFoodId: number;
+  options: FoodSubstitutionOptionResponse[];
+}

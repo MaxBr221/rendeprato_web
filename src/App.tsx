@@ -523,6 +523,8 @@ export function App() {
               <div className="space-y-6">
                 <BasketSummary
                   result={session.activeBasket}
+                  appliedSubstitutionsCount={session.appliedSubstitutions.length}
+                  accumulatedSavingsBrl={session.accumulatedSavingsBrl}
                   onStartNewSimulation={() => setActiveTab('simulator')}
                   isAuthenticated={auth.isAuthenticated}
                   onRequestAuthToSaveWeek={() =>
@@ -549,6 +551,11 @@ export function App() {
                     })
                   }
                   isRecalculating={session.isSimulating}
+                  goal={session.activeBasket.goal}
+                  excludedTags={session.excludedTags}
+                  appliedSubstitutions={session.appliedSubstitutions}
+                  onApplySubstitution={session.applySubstitution}
+                  onUndoSubstitution={session.undoSubstitution}
                   isAuthenticated={auth.isAuthenticated}
                   onRequestAuthToSavePrices={openSavePricesAuthDialog}
                 />

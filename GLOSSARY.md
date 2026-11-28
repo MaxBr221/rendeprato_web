@@ -39,3 +39,7 @@ _Avoid_: Cliente logado, dono de conta
 **Sessão Autenticada**:
 Estado ativo do **Usuário** sustentado por Access Token JWT de curta duração e Refresh Token opaco rotacionado em fila única, persistido localmente para sobreviver à reabertura do aplicativo no supermercado.
 _Avoid_: Cookie de sessão, token solto
+
+**Troca Econômica**:
+Substituição em um clique de um alimento da **Cesta Semanal** por uma alternativa nutricional equivalente mais barata da mesma categoria, respeitando cada **Restrição Alimentar** e os **Preços de Prateleira** ativos e informando economia em Reais e variação nutricional antes/depois no **Modo Mercado**.
+_Avoid_: Remoção de item, cupom de desconto, edição livre de carrinho

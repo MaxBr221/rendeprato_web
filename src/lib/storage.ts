@@ -1,4 +1,9 @@
-import type { GoalType, PlanSimulationResponse } from '../types/api';
+import type {
+  GoalType,
+  PlanSimulationResponse,
+  ShoppingBasketItemResponse,
+} from '../types/api';
+import type { BasketSubstitutionRecord } from './substitutions';
 
 const CHECKED_ITEMS_STORAGE_KEY = 'rendeprato:market-checked-items:v1';
 const ACTIVE_BASKET_STORAGE_KEY = 'rendeprato:active-basket:v1';
@@ -13,6 +18,7 @@ export interface PersistedBasketSession {
   excludedTags: string[];
   customPricesBrl: Record<number, number>;
   lastSimulatedCustomPrices: Record<number, number>;
+  appliedSubstitutions?: BasketSubstitutionRecord[];
 }
 
 export function readStorageItem(key: string): string | null {
@@ -102,6 +108,43 @@ export function saveCheckedFoodIds(foodIds: number[]): void {
   writeStorageItem(CHECKED_ITEMS_STORAGE_KEY, JSON.stringify(foodIds));
 }
 
+function isShoppingBasketItem(value: unknown): value is ShoppingBasketItemResponse {
+  if (!isPlainObject(value)) {
+    return false;
+  }
+  return (
+    typeof value.foodId === 'number' &&
+    typeof value.name === 'string' &&
+    typeof value.category === 'string' &&
+    typeof value.marketSection === 'string' &&
+    typeof value.quantity === 'number' &&
+    typeof value.unitLabel === 'string' &&
+    typeof value.unitPriceBrl === 'number' &&
+    typeof value.totalPriceBrl === 'number' &&
+    typeof value.totalProteinGrams === 'number' &&
+    typeof value.totalCalories === 'number'
+  );
+}
+
+function isSubstitutionRecord(value: unknown): value is BasketSubstitutionRecord {
+  if (!isPlainObject(value)) {
+    return false;
+  }
+  return (
+    typeof value.id === 'string' &&
+    typeof value.targetFoodId === 'number' &&
+    typeof value.sourceIndex === 'number' &&
+    isShoppingBasketItem(value.previousSourceItem) &&
+    (value.previousTargetItem === null ||
+      isShoppingBasketItem(value.previousTargetItem)) &&
+    typeof value.addedQuantity === 'number' &&
+    typeof value.addedTotalPriceBrl === 'number' &&
+    typeof value.addedProteinGrams === 'number' &&
+    typeof value.addedCalories === 'number' &&
+    typeof value.savingsBrl === 'number'
+  );
+}
+
 export function loadActiveBasketSession(): PersistedBasketSession | null {
   const raw = readStorageItem(ACTIVE_BASKET_STORAGE_KEY);
   if (!raw) {
@@ -125,6 +168,10 @@ export function loadActiveBasketSession(): PersistedBasketSession | null {
       return null;
     }
 
+    const appliedSubstitutions = Array.isArray(parsed.appliedSubstitutions)
+      ? parsed.appliedSubstitutions.filter(isSubstitutionRecord)
+      : [];
+
     return {
       result: parsed.result,
       weeklyBudgetInput: parsed.weeklyBudgetInput,
@@ -133,6 +180,7 @@ export function loadActiveBasketSession(): PersistedBasketSession | null {
       excludedTags: parsed.excludedTags,
       customPricesBrl: parsed.customPricesBrl,
       lastSimulatedCustomPrices: parsed.lastSimulatedCustomPrices,
+      appliedSubstitutions,
     };
   } catch {
     return null;

@@ -342,4 +342,299 @@ describe('api-client', () => {
     expect(expiredEvents).toEqual([true]);
     unsubscribe();
   });
+
+  it('calls BACK-006 endpoint directly when available (200 OK)', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          sourceFoodId: 1,
+          options: [
+            {
+              foodId: 8,
+              name: 'Proteína de soja texturizada',
+              category: 'PROTEINA',
+              marketSection: 'Mercearia',
+              suggestedQuantity: 3,
+              unitLabel: 'pacote 400g',
+              unitPriceBrl: 7.9,
+              totalPriceBrl: 23.7,
+              totalProteinGrams: 600,
+              totalCalories: 4032,
+              savingsBrl: 20.1,
+              savingsPct: 45.9,
+              proteinDeltaGrams: -40,
+              caloriesDelta: 852,
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    const response = await rendePratoApi.findCheaperSubstitutions({
+      sourceFoodId: 1,
+      sourceQuantity: 2,
+      sourceCategory: 'PROTEINA',
+      sourceTotalPriceBrl: 43.8,
+      sourceTotalProteinGrams: 640,
+      sourceTotalCalories: 3180,
+      goal: 'HIPERTROFIA',
+      excludedTags: ['lactose'],
+    });
+
+    expect(response.sourceFoodId).toBe(1);
+    expect(response.options).toHaveLength(1);
+    expect(response.options[0].foodId).toBe(8);
+    expect(response.options[0].savingsBrl).toBe(20.1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0][0])).toBe(
+      'http://localhost:8080/api/v1/planner/substitutions'
+    );
+  });
+
+  it('falls back to GET /api/v1/foods on 404/501, filters restrictions defensively, applies Preços de Prateleira, and ranks top 3 savings', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/planner/substitutions')) {
+        return new Response(JSON.stringify({ title: 'Not Found', status: 404 }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/problem+json' },
+        });
+      }
+      if (url.includes('/api/v1/foods')) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 1,
+              name: 'Peito de frango sem pele',
+              category: 'PROTEINA',
+              marketSection: 'ACOUGUE_OVOS',
+              unitLabel: '1 kg',
+              unitGrams: 1000,
+              defaultPriceBrl: 21.9,
+              kcalPer100g: 159,
+              proteinPer100g: 32,
+              carbsPer100g: 0,
+              fatPer100g: 2.5,
+              fiberPer100g: 0,
+              proteinPerReal: 14.61,
+              restrictionTags: ['carne'],
+            },
+            {
+              id: 8,
+              name: 'Proteína de soja texturizada',
+              category: 'PROTEINA',
+              marketSection: 'MERCEARIA',
+              unitLabel: 'pacote 400g',
+              unitGrams: 400,
+              defaultPriceBrl: 7.9,
+              kcalPer100g: 336,
+              proteinPer100g: 50,
+              carbsPer100g: 30,
+              fatPer100g: 1.5,
+              fiberPer100g: 16,
+              proteinPerReal: 25.32,
+              restrictionTags: [],
+            },
+            {
+              id: 9,
+              name: 'Queijo minas frescal',
+              category: 'PROTEINA',
+              marketSection: 'LATICINIOS',
+              unitLabel: '400g',
+              unitGrams: 400,
+              defaultPriceBrl: 9.0,
+              kcalPer100g: 260,
+              proteinPer100g: 18,
+              carbsPer100g: 3,
+              fatPer100g: 20,
+              fiberPer100g: 0,
+              proteinPerReal: 8.0,
+              restrictionTags: ['lactose'],
+            },
+            {
+              id: 3,
+              name: 'Sardinha em lata natural',
+              category: 'PROTEINA',
+              marketSection: 'MERCEARIA',
+              unitLabel: 'lata 250g',
+              unitGrams: 250,
+              defaultPriceBrl: 4.0,
+              kcalPer100g: 190,
+              proteinPer100g: 25,
+              carbsPer100g: 0,
+              fatPer100g: 10,
+              fiberPer100g: 0,
+              proteinPerReal: 15.63,
+              restrictionTags: ['peixe'],
+            },
+            {
+              id: 2,
+              name: 'Ovo de galinha',
+              category: 'PROTEINA',
+              marketSection: 'ACOUGUE_OVOS',
+              unitLabel: 'cartela 600g',
+              unitGrams: 600,
+              defaultPriceBrl: 12.0,
+              kcalPer100g: 143,
+              proteinPer100g: 13,
+              carbsPer100g: 1,
+              fatPer100g: 10,
+              fiberPer100g: 0,
+              proteinPerReal: 6.5,
+              restrictionTags: ['ovo'],
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const result = await rendePratoApi.findCheaperSubstitutions({
+      sourceFoodId: 1,
+      sourceQuantity: 2,
+      sourceCategory: 'PROTEINA',
+      sourceTotalPriceBrl: 43.8,
+      sourceTotalProteinGrams: 640,
+      sourceTotalCalories: 3180,
+      goal: 'HIPERTROFIA',
+      excludedTags: ['lactose'],
+      customPricesBrl: { 8: 6.5 },
+    });
+
+    // Verifica que chamou /foods com category e excludedTags
+    expect(String(fetchMock.mock.calls[1][0])).toContain(
+      '/api/v1/foods?category=PROTEINA&excludedTags=lactose'
+    );
+
+    // Somente opções não-restritas e estritamente mais baratas retornam, ordenadas por maior economia
+    // Soja (id 8): 3 un x R$ 6,50 = R$ 19,50 -> economia R$ 24,30 (55.5%)
+    // Sardinha (id 3): 10 un x R$ 4,00 = R$ 40,00 -> economia R$ 3,80 (8.7%)
+    // Ovo (id 2): 8 un x R$ 12,00 = R$ 96,00 -> mais caro que R$ 43,80 (excluído)
+    // Queijo (id 9): lactose (filtrado defensivamente)
+    expect(result.options.map((o) => o.foodId)).toEqual([8, 3]);
+    expect(result.options[0]).toMatchObject({
+      foodId: 8,
+      suggestedQuantity: 3,
+      unitPriceBrl: 6.5,
+      totalPriceBrl: 19.5,
+      totalProteinGrams: 600,
+      totalCalories: 4032,
+      savingsBrl: 24.3,
+      savingsPct: 55.5,
+      proteinDeltaGrams: -40,
+      caloriesDelta: 852,
+    });
+    expect(result.options[1]).toMatchObject({
+      foodId: 3,
+      suggestedQuantity: 10,
+      totalPriceBrl: 40,
+      savingsBrl: 3.8,
+    });
+  });
+
+  it('propagates network errors when querying substitutions instead of returning empty options silently', async () => {
+    vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+    await expect(
+      rendePratoApi.findCheaperSubstitutions({
+        sourceFoodId: 1,
+        sourceQuantity: 2,
+        sourceCategory: 'PROTEINA',
+        sourceTotalPriceBrl: 43.8,
+        sourceTotalProteinGrams: 640,
+        sourceTotalCalories: 3180,
+        goal: 'HIPERTROFIA',
+      })
+    ).rejects.toMatchObject({ kind: 'network' });
+  });
+
+  it('resolves category from catalog when sourceCategory is omitted and applies customPricesBrl on source item', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/planner/substitutions')) {
+        return new Response(JSON.stringify({ title: 'Not Implemented', status: 501 }), {
+          status: 501,
+          headers: { 'Content-Type': 'application/problem+json' },
+        });
+      }
+      if (url.includes('/api/v1/foods')) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 1,
+              name: 'Peito de frango sem pele',
+              category: 'PROTEINA',
+              marketSection: 'ACOUGUE_OVOS',
+              unitLabel: '1 kg',
+              unitGrams: 1000,
+              defaultPriceBrl: 21.9,
+              kcalPer100g: 159,
+              proteinPer100g: 32,
+              carbsPer100g: 0,
+              fatPer100g: 2.5,
+              fiberPer100g: 0,
+              proteinPerReal: 14.61,
+              restrictionTags: ['carne'],
+            },
+            {
+              id: 8,
+              name: 'Proteína de soja texturizada',
+              category: 'PROTEINA',
+              marketSection: 'MERCEARIA',
+              unitLabel: 'pacote 400g',
+              unitGrams: 400,
+              defaultPriceBrl: 7.9,
+              kcalPer100g: 336,
+              proteinPer100g: 50,
+              carbsPer100g: 30,
+              fatPer100g: 1.5,
+              fiberPer100g: 16,
+              proteinPerReal: 25.32,
+              restrictionTags: [],
+            },
+            {
+              id: 11,
+              name: 'Arroz branco tipo 1 cru',
+              category: 'CARBOIDRATO',
+              marketSection: 'MERCEARIA',
+              unitLabel: 'pacote 1 kg',
+              unitGrams: 1000,
+              defaultPriceBrl: 6.49,
+              kcalPer100g: 358,
+              proteinPer100g: 7.2,
+              carbsPer100g: 78.8,
+              fatPer100g: 0.3,
+              fiberPer100g: 1.6,
+              proteinPerReal: 11.09,
+              restrictionTags: [],
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const result = await rendePratoApi.findCheaperSubstitutions({
+      sourceFoodId: 1,
+      sourceQuantity: 2,
+      sourceTotalPriceBrl: 43.8,
+      sourceTotalProteinGrams: 640,
+      sourceTotalCalories: 3180,
+      goal: 'HIPERTROFIA',
+      customPricesBrl: { 1: 30, 8: 6.5 },
+    });
+
+    // Arroz (CARBOIDRATO) é ignorado ao resolver categoria PROTEINA pelo catálogo;
+    // Fonte usa Preço de Prateleira 2 x R$ 30,00 = R$ 60,00 -> economia com Soja (R$ 19,50) = R$ 40,50
+    expect(result.options.map((o) => o.foodId)).toEqual([8]);
+    expect(result.options[0]).toMatchObject({
+      foodId: 8,
+      totalPriceBrl: 19.5,
+      savingsBrl: 40.5,
+      savingsPct: 67.5,
+    });
+  });
 });

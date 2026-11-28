@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Apple,
+  ArrowLeftRight,
   Beef,
   Check,
   Eraser,
@@ -22,8 +23,14 @@ import {
   getMarketSectionOrder,
   parseBrlInput,
 } from '../lib/format';
-import type { ShoppingBasketItemResponse } from '../types/api';
+import type { BasketSubstitutionRecord } from '../lib/substitutions';
+import type {
+  FoodSubstitutionOptionResponse,
+  GoalType,
+  ShoppingBasketItemResponse,
+} from '../types/api';
 import { SavedPricesNotice, SavePricesButton } from './SavePricesControl';
+import { SubstitutionPanel } from './SubstitutionPanel';
 
 interface MarketModeListProps {
   items: ShoppingBasketItemResponse[];
@@ -36,6 +43,14 @@ interface MarketModeListProps {
   onRemoveCustomPrice: (foodId: number) => void;
   onRecalculate: () => void;
   isRecalculating: boolean;
+  goal: GoalType;
+  excludedTags: string[];
+  appliedSubstitutions?: BasketSubstitutionRecord[];
+  onApplySubstitution: (
+    sourceFoodId: number,
+    option: FoodSubstitutionOptionResponse
+  ) => void;
+  onUndoSubstitution?: (recordId: string) => void;
   isAuthenticated?: boolean;
   onRequestAuthToSavePrices?: () => void;
 }
@@ -83,10 +98,16 @@ export function MarketModeList({
   onRemoveCustomPrice,
   onRecalculate,
   isRecalculating,
+  goal,
+  excludedTags,
+  appliedSubstitutions = [],
+  onApplySubstitution,
+  onUndoSubstitution,
   isAuthenticated = false,
   onRequestAuthToSavePrices,
 }: MarketModeListProps) {
   const [editingFoodId, setEditingFoodId] = useState<number | null>(null);
+  const [swappingFoodId, setSwappingFoodId] = useState<number | null>(null);
   const [priceDraft, setPriceDraft] = useState('');
   const [priceDraftError, setPriceDraftError] = useState<string | null>(null);
   const [hideChecked, setHideChecked] = useState(false);
@@ -357,6 +378,13 @@ export function MarketModeList({
                   const customPrice = customPricesBrl[item.foodId];
                   const isCustomPriceSet = customPrice !== undefined;
                   const isEditing = editingFoodId === item.foodId;
+                  const isSwapping = swappingFoodId === item.foodId;
+                  const itemSwaps = appliedSubstitutions.filter(
+                    (record) => record.targetFoodId === item.foodId
+                  );
+                  const hasMergedSwap = itemSwaps.some(
+                    (record) => record.previousTargetItem !== null
+                  );
 
                   return (
                     <li
@@ -422,18 +450,61 @@ export function MarketModeList({
                         </span>
                       </button>
 
-                      {/* Controles secundários de Preço de Prateleira isolados da linha clicável */}
+                      {/* Controles secundários de Preço de Prateleira e Troca Econômica */}
                       <div className="mt-2 pl-11 flex flex-wrap items-center gap-2">
                         {!isEditing ? (
                           <>
                             <button
                               type="button"
-                              onClick={() => openPriceEditor(item)}
+                              onClick={() => {
+                                setSwappingFoodId(null);
+                                openPriceEditor(item);
+                              }}
                               className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1.5 text-xs font-semibold text-stone-700 transition hover:border-stone-300 hover:bg-stone-100"
                             >
                               <Pencil className="h-3 w-3" aria-hidden="true" />
                               Ajustar preço na prateleira
                             </button>
+
+                            <button
+                              type="button"
+                              aria-expanded={isSwapping}
+                              onClick={() => {
+                                setEditingFoodId(null);
+                                setSwappingFoodId((prev) =>
+                                  prev === item.foodId ? null : item.foodId
+                                );
+                              }}
+                              className={`inline-flex min-h-9 items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
+                                isSwapping
+                                  ? 'border-emerald-700 bg-emerald-700 text-white'
+                                  : 'border-emerald-200 bg-emerald-50/70 text-emerald-900 hover:border-emerald-300 hover:bg-emerald-100'
+                              }`}
+                            >
+                              <ArrowLeftRight className="h-3 w-3" aria-hidden="true" />
+                              {isSwapping
+                                ? 'Fechar opções'
+                                : 'Trocar por opção mais barata'}
+                            </button>
+
+                            {hasMergedSwap && (
+                              <span className="inline-flex min-h-9 items-center rounded-lg bg-emerald-100/80 px-2.5 py-1 text-xs font-semibold text-emerald-900">
+                                Mesclado via Troca Econômica
+                              </span>
+                            )}
+
+                            {onUndoSubstitution &&
+                              [...itemSwaps].reverse().map((swap) => (
+                                <button
+                                  key={swap.id}
+                                  type="button"
+                                  onClick={() => onUndoSubstitution(swap.id)}
+                                  className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-950 transition hover:bg-amber-100"
+                                >
+                                  <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                                  Desfazer troca ({swap.previousSourceItem.name})
+                                </button>
+                              ))}
 
                             {isCustomPriceSet && (
                               <span className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-950">
@@ -508,6 +579,20 @@ export function MarketModeList({
                           </div>
                         )}
                       </div>
+
+                      {isSwapping && (
+                        <SubstitutionPanel
+                          sourceItem={item}
+                          goal={goal}
+                          excludedTags={excludedTags}
+                          customPricesBrl={customPricesBrl}
+                          onConfirm={(option) => {
+                            onApplySubstitution(item.foodId, option);
+                            setSwappingFoodId(null);
+                          }}
+                          onClose={() => setSwappingFoodId(null)}
+                        />
+                      )}
                     </li>
                   );
                 })}

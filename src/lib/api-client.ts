@@ -1,7 +1,9 @@
 import type {
   AuthTokenResponse,
+  FindSubstitutionsRequest,
   FoodCategory,
   FoodResponse,
+  FoodSubstitutionsResponse,
   LoginRequest,
   PlanSimulationRequest,
   PlanSimulationResponse,
@@ -18,6 +20,10 @@ import {
   type AuthSession,
 } from './auth-session';
 import { normalizeExclusionTags } from './format';
+import {
+  computeCatalogSubstitutions,
+  MAX_SUBSTITUTION_OPTIONS,
+} from './substitutions';
 
 const DEFAULT_API_BASE_URL = 'http://localhost:8080';
 
@@ -233,6 +239,36 @@ export const rendePratoApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+  },
+
+  async findCheaperSubstitutions(
+    payload: FindSubstitutionsRequest
+  ): Promise<FoodSubstitutionsResponse> {
+    try {
+      const response = await requestJson<FoodSubstitutionsResponse>(
+        '/api/v1/planner/substitutions',
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }
+      );
+      return {
+        sourceFoodId: response.sourceFoodId,
+        options: response.options.slice(0, MAX_SUBSTITUTION_OPTIONS),
+      };
+    } catch (error) {
+      if (
+        isApiError(error) &&
+        (error.status === 404 || error.status === 405 || error.status === 501)
+      ) {
+        const catalogFoods = await this.listFoods(
+          payload.sourceCategory,
+          payload.excludedTags
+        );
+        return computeCatalogSubstitutions(payload, catalogFoods);
+      }
+      throw error;
+    }
   },
 
   register(payload: RegisterRequest): Promise<AuthTokenResponse> {
