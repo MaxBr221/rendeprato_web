@@ -43,3 +43,11 @@ _Avoid_: Cookie de sessão, token solto
 **Troca Econômica**:
 Substituição em um clique de um alimento da **Cesta Semanal** por uma alternativa nutricional equivalente mais barata da mesma categoria, respeitando cada **Restrição Alimentar** e os **Preços de Prateleira** ativos e informando economia em Reais e variação nutricional antes/depois no **Modo Mercado**.
 _Avoid_: Remoção de item, cupom de desconto, edição livre de carrinho
+
+**Despensa**:
+Conjunto de alimentos em casa informados em gramas pelo **Visitante** ou **Usuário**, descontados a custo zero na simulação da **Cesta Semanal** antes de gerar a lista do **Modo Mercado** e sincronizáveis com a conta pelo **Usuário**.
+_Avoid_: Estoque comercial, reserva doméstica, itens extras
+
+**Cardápio Semanal**:
+Organização prática das refeições da semana por dia ou em lotes de marmitas e receitas curtas montadas exclusivamente a partir dos alimentos comprados na **Cesta Semanal** e aproveitados da **Despensa**, respeitando cada **Restrição Alimentar** ativa como sugestão educativa de planejamento.
+_Avoid_: Dieta prescrita, plano clínico, tabela fixa

@@ -6,6 +6,8 @@ import type {
   FoodSubstitutionsResponse,
   PlanSimulationRequest,
   PlanSimulationResponse,
+  WeeklyMealPlanRequest,
+  WeeklyMealPlanResponse,
 } from '../types/api';
 import { ApiError, rendePratoApi } from './api-client';
 import { normalizeExclusionTags } from './format';
@@ -37,12 +39,19 @@ export const queryKeys = {
             .join(','),
         ] as const)
       : (['substitutions', 'none'] as const),
+  weeklyMealPlan: (signature: string) =>
+    ['meal-plan', signature] as const,
 };
 
-export function useFoodsQuery(category?: FoodCategory, excludedTags?: string[]) {
+export function useFoodsQuery(
+  category?: FoodCategory,
+  excludedTags?: string[],
+  enabled = true
+) {
   return useQuery<FoodResponse[], ApiError>({
     queryKey: queryKeys.foods(category, excludedTags),
     queryFn: () => rendePratoApi.listFoods(category, excludedTags),
+    enabled,
     staleTime: 5 * 60 * 1000,
     retry: (failureCount, error) => error.kind !== 'network' && failureCount < 1,
   });
@@ -63,6 +72,21 @@ export function useSubstitutionsQuery(request: FindSubstitutionsRequest | null) 
     queryFn: () => rendePratoApi.findCheaperSubstitutions(request!),
     enabled: request !== null,
     staleTime: 60 * 1000,
+    retry: (failureCount, error) => error.kind !== 'network' && failureCount < 1,
+  });
+}
+
+export function useWeeklyMealPlanQuery(
+  request: WeeklyMealPlanRequest | null,
+  signature: string,
+  enabled = true
+) {
+  return useQuery<WeeklyMealPlanResponse, ApiError>({
+    queryKey: queryKeys.weeklyMealPlan(signature),
+    queryFn: () => rendePratoApi.generateWeeklyMealPlan(request!),
+    enabled: enabled && request !== null && signature.length > 0,
+    staleTime: Infinity,
+    gcTime: 30 * 60 * 1000,
     retry: (failureCount, error) => error.kind !== 'network' && failureCount < 1,
   });
 }

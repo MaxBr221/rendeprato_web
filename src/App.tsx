@@ -19,20 +19,31 @@ import { BasketSummary } from './components/BasketSummary';
 import { CatalogSection } from './components/CatalogSection';
 import { InstallAppBanner } from './components/InstallAppBanner';
 import { MarketModeList } from './components/MarketModeList';
+import { MealPlanView } from './components/MealPlanView';
+import { PantryDrawer } from './components/PantryDrawer';
 import { SimulatorForm } from './components/SimulatorForm';
-import { rendePratoApi } from './lib/api-client';
+import { isApiError, rendePratoApi } from './lib/api-client';
+import { useWeeklyMealPlanQuery } from './lib/api-hooks';
 import { updateAuthSessionUser } from './lib/auth-session';
 import { GOAL_METADATA } from './lib/format';
+import { computeMealPlanSignature } from './lib/meal-plan';
+import { mergePantryUpsert, removePantryById } from './lib/pantry';
+import type { PantryItemEntry } from './lib/storage';
 import { useAuthSession } from './lib/useAuthSession';
 import { useBasketSession } from './lib/useBasketSession';
+import { usePantrySync } from './lib/usePantrySync';
 import { usePwaInstall } from './lib/usePwaInstall';
 import {
   profileFromUserResponse,
   toUpdateUserProfileRequest,
 } from './lib/user-preferences';
-import type { PlanSimulationRequest } from './types/api';
+import type {
+  PlanSimulationRequest,
+  WeeklyMealPlanRequest,
+} from './types/api';
 
 type ActiveTab = 'simulator' | 'market' | 'catalog';
+type MarketViewMode = 'shopping' | 'meal-plan';
 
 interface NavTabItem {
   id: ActiveTab;
@@ -48,15 +59,25 @@ export function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>(() =>
     session.hasInitialSession ? 'market' : 'simulator'
   );
+  const [marketViewMode, setMarketViewMode] = useState<MarketViewMode>('shopping');
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalTab, setAuthModalTab] = useState<'login' | 'register'>('login');
   const [authContextMessage, setAuthContextMessage] = useState<string | null>(null);
+  const [pantryDrawerOpen, setPantryDrawerOpen] = useState(false);
+  const [drawerFormWarning, setDrawerFormWarning] = useState<string | null>(null);
+  const [readyPantryUserId, setReadyPantryUserId] = useState<number | null>(null);
 
   const [visitorBypassedGate, setVisitorBypassedGate] = useState(false);
   const [pendingVisitorRequest, setPendingVisitorRequest] =
     useState<PlanSimulationRequest | null>(null);
 
   const { installMode, triggerInstall, dismissInstallPrompt } = usePwaInstall();
+
+  const pantrySync = usePantrySync({
+    userId: readyPantryUserId,
+    pantryItems: session.pantryItems,
+    replacePantryItems: session.replacePantryItems,
+  });
 
   const syncedUserIdRef = useRef<number | null>(null);
   const defaultProfileRef = useRef(session.defaultProfile);
@@ -68,6 +89,7 @@ export function App() {
     const userId = auth.user?.id ?? null;
     if (userId === null) {
       syncedUserIdRef.current = null;
+      setReadyPantryUserId(null);
       return;
     }
     if (syncedUserIdRef.current === userId) {
@@ -77,6 +99,7 @@ export function App() {
 
     let cancelled = false;
     void (async () => {
+      let authRejected = false;
       try {
         const remoteUser = await rendePratoApi.getMe();
         if (cancelled) {
@@ -94,8 +117,14 @@ export function App() {
             updateAuthSessionUser(updated);
           }
         }
-      } catch {
-        // 401/403 no refresh emite evento de sessão expirada; falhas transitórias não bloqueiam o uso local.
+      } catch (error) {
+        if (isApiError(error) && error.kind === 'auth') {
+          authRejected = true;
+        }
+      }
+
+      if (!cancelled && !authRejected) {
+        setReadyPantryUserId(userId);
       }
     })();
 
@@ -103,6 +132,23 @@ export function App() {
       cancelled = true;
     };
   }, [auth.user?.id]);
+
+  function handleUpsertPantryItem(entry: PantryItemEntry) {
+    const nextSnapshot = mergePantryUpsert(session.pantryItems, entry);
+    session.upsertPantryItem(entry);
+    pantrySync.syncUpsert(entry, nextSnapshot);
+  }
+
+  function handleRemovePantryItem(foodId: number) {
+    const nextSnapshot = removePantryById(session.pantryItems, foodId);
+    session.removePantryItem(foodId);
+    pantrySync.syncRemove(foodId, nextSnapshot);
+  }
+
+  function handleClearPantryItems() {
+    session.clearPantryItems();
+    pantrySync.syncReset();
+  }
 
   function openAuthDialog(options?: {
     tab?: 'login' | 'register';
@@ -122,6 +168,11 @@ export function App() {
     });
   }
 
+  function openMarketShoppingView() {
+    setMarketViewMode('shopping');
+    setActiveTab('market');
+  }
+
   function handleSimulatorSubmit(request: PlanSimulationRequest) {
     if (!auth.isAuthenticated && session.hasVisitorSimulated && !visitorBypassedGate) {
       setPendingVisitorRequest(request);
@@ -130,7 +181,7 @@ export function App() {
     setPendingVisitorRequest(null);
     session.runSimulation(request, {
       mode: 'new',
-      onSuccess: () => setActiveTab('market'),
+      onSuccess: openMarketShoppingView,
     });
   }
 
@@ -143,7 +194,7 @@ export function App() {
     setPendingVisitorRequest(null);
     session.runSimulation(requestToRun, {
       mode: 'new',
-      onSuccess: () => setActiveTab('market'),
+      onSuccess: openMarketShoppingView,
     });
   }
 
@@ -172,10 +223,51 @@ export function App() {
       setPendingVisitorRequest(null);
       session.runSimulation(requestToRun, {
         mode: 'new',
-        onSuccess: () => setActiveTab('market'),
+        onSuccess: openMarketShoppingView,
       });
     }
   }
+
+  const mealPlanRequest: WeeklyMealPlanRequest | null = session.activeBasket
+    ? {
+        goal: session.activeBasket.goal,
+        weeklyBudgetBrl: session.activeBasket.weeklyBudgetBrl,
+        targetDailyProteinGrams: session.activeBasket.targetDailyProteinGrams,
+        excludedTags: session.excludedTags,
+        shoppingList: session.activeBasket.shoppingList,
+        pantryItemsUsed: session.activeBasket.pantryItemsUsed ?? [],
+      }
+    : null;
+  const mealPlanSignature = mealPlanRequest
+    ? computeMealPlanSignature(mealPlanRequest)
+    : '';
+  const cachedMatchingMealPlan =
+    mealPlanSignature.length > 0 &&
+    session.cachedMealPlan?.signature === mealPlanSignature
+      ? session.cachedMealPlan.plan
+      : null;
+  const mealPlanQuery = useWeeklyMealPlanQuery(
+    mealPlanRequest,
+    mealPlanSignature,
+    activeTab === 'market' &&
+      marketViewMode === 'meal-plan' &&
+      cachedMatchingMealPlan === null
+  );
+
+  useEffect(() => {
+    if (
+      mealPlanQuery.data &&
+      mealPlanSignature.length > 0 &&
+      session.cachedMealPlan?.signature !== mealPlanSignature
+    ) {
+      session.updateCachedMealPlan(mealPlanSignature, mealPlanQuery.data);
+    }
+  }, [
+    mealPlanQuery.data,
+    mealPlanSignature,
+    session.cachedMealPlan?.signature,
+    session.updateCachedMealPlan,
+  ]);
 
   const firstName = auth.user?.name.trim().split(/\s+/)[0] || '';
   const customPricesCount = Object.keys(session.customPricesBrl).length;
@@ -451,6 +543,11 @@ export function App() {
                     'Entre ou crie sua conta gratuita para sincronizar seu Perfil Padrão em outros dispositivos.',
                 })
               }
+              pantryItems={session.pantryItems}
+              onOpenPantryDrawer={() => {
+                setDrawerFormWarning(null);
+                setPantryDrawerOpen(true);
+              }}
               onSubmit={handleSimulatorSubmit}
               isLoading={session.isSimulating}
               hasResult={Boolean(session.activeBasket)}
@@ -525,6 +622,14 @@ export function App() {
                   result={session.activeBasket}
                   appliedSubstitutionsCount={session.appliedSubstitutions.length}
                   accumulatedSavingsBrl={session.accumulatedSavingsBrl}
+                  pantryItemsCount={session.pantryItems.length}
+                  onOpenPantryDrawer={() => setPantryDrawerOpen(true)}
+                  onOpenMealPlan={() =>
+                    setMarketViewMode((prev) =>
+                      prev === 'meal-plan' ? 'shopping' : 'meal-plan'
+                    )
+                  }
+                  isMealPlanActive={marketViewMode === 'meal-plan'}
                   onStartNewSimulation={() => setActiveTab('simulator')}
                   isAuthenticated={auth.isAuthenticated}
                   onRequestAuthToSaveWeek={() =>
@@ -535,30 +640,76 @@ export function App() {
                     })
                   }
                 />
-                <MarketModeList
-                  items={session.activeBasket.shoppingList}
-                  checkedFoodIds={session.checkedFoodIds}
-                  onToggleChecked={session.toggleChecked}
-                  onClearChecked={session.clearChecked}
-                  customPricesBrl={session.customPricesBrl}
-                  lastSimulatedCustomPrices={session.lastSimulatedCustomPrices}
-                  onSetCustomPrice={session.setCustomPrice}
-                  onRemoveCustomPrice={session.removeCustomPrice}
-                  onRecalculate={() =>
-                    session.simulateFromCurrentParams({
-                      mode: 'recalculate',
-                      onSuccess: () => setActiveTab('market'),
-                    })
-                  }
-                  isRecalculating={session.isSimulating}
-                  goal={session.activeBasket.goal}
-                  excludedTags={session.excludedTags}
-                  appliedSubstitutions={session.appliedSubstitutions}
-                  onApplySubstitution={session.applySubstitution}
-                  onUndoSubstitution={session.undoSubstitution}
-                  isAuthenticated={auth.isAuthenticated}
-                  onRequestAuthToSavePrices={openSavePricesAuthDialog}
-                />
+
+                <div
+                  role="group"
+                  aria-label="Modos da Cesta Semanal"
+                  className="grid grid-cols-2 gap-1.5 rounded-2xl border border-stone-200 bg-stone-100 p-1 sm:inline-grid sm:w-auto"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={marketViewMode === 'shopping'}
+                    onClick={() => setMarketViewMode('shopping')}
+                    className={`inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition ${
+                      marketViewMode === 'shopping'
+                        ? 'bg-white text-emerald-900 shadow-xs'
+                        : 'text-stone-600 hover:text-stone-900'
+                    }`}
+                  >
+                    <ShoppingCart className="h-3.5 w-3.5" aria-hidden="true" />
+                    Lista de Compras
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={marketViewMode === 'meal-plan'}
+                    onClick={() => setMarketViewMode('meal-plan')}
+                    className={`inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition ${
+                      marketViewMode === 'meal-plan'
+                        ? 'bg-white text-emerald-900 shadow-xs'
+                        : 'text-stone-600 hover:text-stone-900'
+                    }`}
+                  >
+                    <UtensilsCrossed className="h-3.5 w-3.5" aria-hidden="true" />
+                    Cardápio &amp; Marmitas
+                  </button>
+                </div>
+
+                {marketViewMode === 'meal-plan' ? (
+                  <MealPlanView
+                    plan={cachedMatchingMealPlan ?? mealPlanQuery.data ?? null}
+                    isLoading={cachedMatchingMealPlan === null && mealPlanQuery.isFetching}
+                    error={cachedMatchingMealPlan ? null : (mealPlanQuery.error ?? null)}
+                    onRetry={() => {
+                      void mealPlanQuery.refetch();
+                    }}
+                    onBackToShoppingList={() => setMarketViewMode('shopping')}
+                  />
+                ) : (
+                  <MarketModeList
+                    items={session.activeBasket.shoppingList}
+                    checkedFoodIds={session.checkedFoodIds}
+                    onToggleChecked={session.toggleChecked}
+                    onClearChecked={session.clearChecked}
+                    customPricesBrl={session.customPricesBrl}
+                    lastSimulatedCustomPrices={session.lastSimulatedCustomPrices}
+                    onSetCustomPrice={session.setCustomPrice}
+                    onRemoveCustomPrice={session.removeCustomPrice}
+                    onRecalculate={() =>
+                      session.simulateFromCurrentParams({
+                        mode: 'recalculate',
+                        onSuccess: () => setActiveTab('market'),
+                      })
+                    }
+                    isRecalculating={session.isSimulating}
+                    goal={session.activeBasket.goal}
+                    excludedTags={session.excludedTags}
+                    appliedSubstitutions={session.appliedSubstitutions}
+                    onApplySubstitution={session.applySubstitution}
+                    onUndoSubstitution={session.undoSubstitution}
+                    isAuthenticated={auth.isAuthenticated}
+                    onRequestAuthToSavePrices={openSavePricesAuthDialog}
+                  />
+                )}
               </div>
             ) : (
               <section className="rounded-3xl border border-dashed border-stone-300 bg-white p-6 text-center shadow-xs sm:p-8">
@@ -659,11 +810,59 @@ export function App() {
         }}
         onLogout={async () => {
           await auth.logout();
+          session.clearPantryItems();
           setAuthModalOpen(false);
         }}
         onClose={() => {
           auth.clearAuthError();
           setAuthModalOpen(false);
+        }}
+      />
+
+      <PantryDrawer
+        isOpen={pantryDrawerOpen}
+        pantryItems={session.pantryItems}
+        excludedTags={session.excludedTags}
+        isAuthenticated={auth.isAuthenticated}
+        syncError={pantrySync.syncError}
+        isSyncing={pantrySync.isSyncing}
+        simulationError={session.simulationError}
+        simulationFormWarning={drawerFormWarning}
+        onRequestAuthToSyncPantry={() => {
+          setPantryDrawerOpen(false);
+          openAuthDialog({
+            tab: 'register',
+            reason:
+              'Entre ou crie sua conta gratuita para sincronizar sua Despensa entre seus aparelhos.',
+          });
+        }}
+        onUpsertItem={handleUpsertPantryItem}
+        onRemoveItem={handleRemovePantryItem}
+        onClearAll={handleClearPantryItems}
+        isSimulating={session.isSimulating}
+        onGoToSimulator={() => {
+          setDrawerFormWarning(null);
+          setPantryDrawerOpen(false);
+          setActiveTab('simulator');
+        }}
+        onSimulateWithPantry={() => {
+          setDrawerFormWarning(null);
+          const started = session.simulateFromCurrentParams({
+            mode: session.activeBasket ? 'recalculate' : 'new',
+            onSuccess: () => {
+              setPantryDrawerOpen(false);
+              setActiveTab('market');
+            },
+          });
+          if (!started) {
+            setDrawerFormWarning(
+              'Verifique o orçamento semanal (R$ 30 a R$ 5.000) e a meta proteica na aba Simular antes de continuar.'
+            );
+          }
+        }}
+        onClose={() => {
+          setDrawerFormWarning(null);
+          setPantryDrawerOpen(false);
         }}
       />
     </div>

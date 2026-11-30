@@ -26,6 +26,10 @@ export function formatCalories(value: number): string {
   return `${integerFormatter.format(value)} kcal`;
 }
 
+export function formatGrams(value: number): string {
+  return `${integerFormatter.format(value)}g`;
+}
+
 export function parseBrlInput(raw: string): number | null {
   const normalized = raw.trim().replace(/\s+/g, '').replace(',', '.');
   if (!normalized) {

@@ -6,6 +6,7 @@ import {
   Dumbbell,
   Flame,
   HeartPulse,
+  PackageCheck,
   PiggyBank,
   RotateCcw,
   ShieldCheck,
@@ -19,8 +20,11 @@ import {
   GOAL_METADATA,
   RESTRICTION_TAG_OPTIONS,
   formatBrl,
+  formatGrams,
   parseBrlInput,
 } from '../lib/format';
+import { toPantryItemRequests } from '../lib/pantry';
+import type { PantryItemEntry } from '../lib/storage';
 import {
   areDefaultProfilesEqual,
   type DefaultProfilePreferences,
@@ -48,6 +52,8 @@ interface SimulatorFormProps {
   onClearDefaultProfile: () => void;
   isAuthenticated?: boolean;
   onRequestAuthToSyncProfile?: () => void;
+  pantryItems?: PantryItemEntry[];
+  onOpenPantryDrawer?: () => void;
   onSubmit: (request: PlanSimulationRequest) => void;
   isLoading: boolean;
   hasResult: boolean;
@@ -71,6 +77,8 @@ export function SimulatorForm({
   onClearDefaultProfile,
   isAuthenticated = false,
   onRequestAuthToSyncProfile,
+  pantryItems = [],
+  onOpenPantryDrawer,
   onSubmit,
   isLoading,
   hasResult,
@@ -192,6 +200,7 @@ export function SimulatorForm({
         : {}),
       ...(excludedTags.length > 0 ? { excludedTags } : {}),
       ...(customPricesCount > 0 ? { customPricesBrl } : {}),
+      pantryItems: toPantryItemRequests(pantryItems),
     };
 
     onSubmit(payload);
@@ -527,6 +536,35 @@ export function SimulatorForm({
             )}
           </div>
         </div>
+
+        {onOpenPantryDrawer && (
+          <div className="flex flex-col gap-2 rounded-2xl border border-stone-200 bg-stone-50/80 px-3.5 py-3 text-xs sm:flex-row sm:items-center sm:justify-between">
+            <div className="space-y-0.5">
+              <p className="font-semibold text-stone-800">
+                Despensa (
+                {pantryItems.length === 0
+                  ? 'nenhum item marcado'
+                  : `${pantryItems.length} ${pantryItems.length === 1 ? 'item' : 'itens'} • ${formatGrams(
+                      pantryItems.reduce((sum, item) => sum + item.availableGrams, 0)
+                    )}`}
+                )
+              </p>
+              <p className="text-stone-600">
+                {pantryItems.length === 0
+                  ? 'Marque alimentos que você já tem em casa para descontar a R$ 0,00.'
+                  : 'Estes alimentos serão aproveitados sem custo antes de gerar sua lista.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenPantryDrawer}
+              className="inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-white px-3.5 py-2 text-xs font-bold text-emerald-900 transition hover:bg-emerald-50"
+            >
+              <PackageCheck className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+              O que já tenho em casa
+            </button>
+          </div>
+        )}
 
         {formError && (
           <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800">

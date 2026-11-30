@@ -83,12 +83,41 @@ export interface FoodResponse {
   restrictionTags: string[];
 }
 
+export interface PantryItemRequest {
+  foodId: number;
+  availableGrams: number;
+}
+
+export interface PantryItemUsedResponse {
+  foodId: number;
+  name: string;
+  category: FoodCategory;
+  availableGrams: number;
+  totalProteinGrams: number;
+  totalCalories: number;
+}
+
+export interface UserPantryItemResponse {
+  foodId: number;
+  foodName: string;
+  category: FoodCategory;
+  unitLabel: string;
+  unitGrams: number;
+  availableGrams: number;
+  updatedAt: string;
+}
+
+export interface UpsertUserPantryRequest {
+  items: PantryItemRequest[];
+}
+
 export interface PlanSimulationRequest {
   weeklyBudgetBrl: number;
   goal: GoalType;
   dailyProteinTargetGrams?: number | null;
   excludedTags?: string[];
   customPricesBrl?: Record<number, number>;
+  pantryItems?: PantryItemRequest[];
 }
 
 export interface ShoppingBasketItemResponse {
@@ -116,6 +145,7 @@ export interface PlanSimulationResponse {
   estimatedDailyProteinGrams: number;
   estimatedDailyCalories: number;
   shoppingList: ShoppingBasketItemResponse[];
+  pantryItemsUsed?: PantryItemUsedResponse[];
   notes: string[];
 }
 
@@ -164,4 +194,55 @@ export interface FoodSubstitutionOptionResponse {
 export interface FoodSubstitutionsResponse {
   sourceFoodId: number;
   options: FoodSubstitutionOptionResponse[];
+}
+
+export type MealIngredientSource = 'CESTA' | 'DESPENSA';
+
+export interface MealIngredientRef {
+  foodId: number;
+  name: string;
+  category: FoodCategory;
+  source: MealIngredientSource;
+  portionLabel: string;
+}
+
+export interface MealSlot {
+  id: string;
+  periodLabel: string;
+  title: string;
+  prepSummary: string;
+  ingredients: MealIngredientRef[];
+}
+
+export interface MealDayPlan {
+  dayKey: string;
+  dayLabel: string;
+  meals: MealSlot[];
+}
+
+export interface PrepBatchPlan {
+  id: string;
+  title: string;
+  yieldLabel: string;
+  estimatedMinutes: number;
+  storageTip: string;
+  steps: string[];
+  ingredients: MealIngredientRef[];
+}
+
+export interface WeeklyMealPlanRequest {
+  goal: GoalType;
+  weeklyBudgetBrl: number;
+  targetDailyProteinGrams: number;
+  excludedTags?: string[];
+  shoppingList: ShoppingBasketItemResponse[];
+  pantryItemsUsed?: PantryItemUsedResponse[];
+}
+
+export interface WeeklyMealPlanResponse {
+  goal: GoalType;
+  source: 'API' | 'FALLBACK_LOCAL';
+  educationalNote: string;
+  days: MealDayPlan[];
+  prepBatches: PrepBatchPlan[];
 }

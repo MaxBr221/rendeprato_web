@@ -637,4 +637,386 @@ describe('api-client', () => {
       savingsPct: 67.5,
     });
   });
+
+  it('serializes pantryItems (including []) in simulatePlan and returns pantryItemsUsed', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          goal: 'ECONOMIA_SAUDAVEL',
+          weeklyBudgetBrl: 100,
+          estimatedTotalBrl: 72.5,
+          remainingBudgetBrl: 27.5,
+          targetDailyProteinGrams: 80,
+          estimatedDailyProteinGrams: 92.4,
+          estimatedDailyCalories: 1850,
+          shoppingList: [],
+          pantryItemsUsed: [
+            {
+              foodId: 11,
+              name: 'Arroz branco tipo 1 cru',
+              category: 'CARBOIDRATO',
+              availableGrams: 1000,
+              totalProteinGrams: 72,
+              totalCalories: 3580,
+            },
+          ],
+          notes: [],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    const response = await rendePratoApi.simulatePlan({
+      weeklyBudgetBrl: 100,
+      goal: 'ECONOMIA_SAUDAVEL',
+      pantryItems: [{ foodId: 11, availableGrams: 1000 }],
+    });
+
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
+      weeklyBudgetBrl: 100,
+      goal: 'ECONOMIA_SAUDAVEL',
+      pantryItems: [{ foodId: 11, availableGrams: 1000 }],
+    });
+    expect(response.pantryItemsUsed).toHaveLength(1);
+    expect(response.pantryItemsUsed?.[0]).toMatchObject({
+      foodId: 11,
+      availableGrams: 1000,
+      totalProteinGrams: 72,
+      totalCalories: 3580,
+    });
+  });
+
+  it('supports listMyPantry, upsertMyPantry, deleteMyPantryItem (204), and resetMyPantry (204) with Bearer refresh', async () => {
+    saveAuthSession(toAuthSession(INITIAL_AUTH));
+    let expiredOnce = false;
+
+    const pantryPayload = [
+      {
+        foodId: 11,
+        foodName: 'Arroz branco tipo 1 cru',
+        category: 'CARBOIDRATO',
+        unitLabel: 'pacote 1 kg',
+        unitGrams: 1000,
+        availableGrams: 1500,
+        updatedAt: '2026-11-29T12:00:00Z',
+      },
+    ];
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const authHeader = new Headers(init?.headers).get('Authorization');
+
+      if (url.endsWith('/api/v1/auth/refresh')) {
+        return new Response(JSON.stringify(ROTATED_AUTH), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      if (url.endsWith('/api/v1/users/me/pantry') && (!init?.method || init.method === 'GET')) {
+        if (!expiredOnce && authHeader === 'Bearer expired-access-token') {
+          expiredOnce = true;
+          return new Response(JSON.stringify({ title: 'Token expirado', status: 401 }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/problem+json' },
+          });
+        }
+        expect(authHeader).toBe('Bearer fresh-access-token');
+        return new Response(JSON.stringify(pantryPayload), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      if (url.endsWith('/api/v1/users/me/pantry') && init?.method === 'PUT') {
+        expect(authHeader).toBe('Bearer fresh-access-token');
+        expect(JSON.parse(String(init.body))).toEqual({
+          items: [{ foodId: 11, availableGrams: 2000 }],
+        });
+        return new Response(
+          JSON.stringify([{ ...pantryPayload[0], availableGrams: 2000 }]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (url.endsWith('/api/v1/users/me/pantry/11') && init?.method === 'DELETE') {
+        expect(authHeader).toBe('Bearer fresh-access-token');
+        return new Response(null, { status: 204 });
+      }
+
+      if (url.endsWith('/api/v1/users/me/pantry') && init?.method === 'DELETE') {
+        expect(authHeader).toBe('Bearer fresh-access-token');
+        return new Response(null, { status: 204 });
+      }
+
+      throw new Error(`Unexpected call: ${init?.method ?? 'GET'} ${url}`);
+    });
+
+    const listed = await rendePratoApi.listMyPantry();
+    expect(listed).toEqual(pantryPayload);
+
+    const upserted = await rendePratoApi.upsertMyPantry({
+      items: [{ foodId: 11, availableGrams: 2000 }],
+    });
+    expect(upserted[0].availableGrams).toBe(2000);
+
+    await expect(rendePratoApi.deleteMyPantryItem(11)).resolves.toBeUndefined();
+    await expect(rendePratoApi.resetMyPantry()).resolves.toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+  });
+
+  it('calls BACK-008 POST /api/v1/planner/meal-plan directly when available (200 OK)', async () => {
+    const apiPlan = {
+      goal: 'HIPERTROFIA',
+      source: 'API',
+      educationalNote: 'Sugestão educativa de planejamento.',
+      days: [
+        {
+          dayKey: 'SEG',
+          dayLabel: 'Segunda-feira',
+          meals: [
+            {
+              id: 'seg-almoco',
+              periodLabel: 'Almoço',
+              title: 'Frango grelhado com arroz',
+              prepSummary: 'Grelhe o frango e sirva com o arroz já cozido.',
+              ingredients: [
+                {
+                  foodId: 1,
+                  name: 'Peito de frango sem pele',
+                  category: 'PROTEINA',
+                  source: 'CESTA',
+                  portionLabel: '2x 1 kg',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      prepBatches: [
+        {
+          id: 'lote-proteina',
+          title: 'Marmitas de Frango Desfiado',
+          yieldLabel: '6 marmitas',
+          estimatedMinutes: 35,
+          storageTip: 'Conserva por 3 dias na geladeira ou 30 dias no freezer.',
+          steps: ['Tempere e cozinhe na pressão por 15 min.', 'Porcione em 6 potes.'],
+          ingredients: [
+            {
+              foodId: 1,
+              name: 'Peito de frango sem pele',
+              category: 'PROTEINA',
+              source: 'CESTA',
+              portionLabel: '2x 1 kg',
+            },
+          ],
+        },
+      ],
+    };
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify(apiPlan), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+
+    const response = await rendePratoApi.generateWeeklyMealPlan({
+      goal: 'HIPERTROFIA',
+      weeklyBudgetBrl: 130,
+      targetDailyProteinGrams: 130,
+      excludedTags: ['lactose'],
+      shoppingList: [
+        {
+          foodId: 1,
+          name: 'Peito de frango sem pele',
+          category: 'PROTEINA',
+          marketSection: 'Açougue e Ovos',
+          quantity: 2,
+          unitLabel: '1 kg',
+          unitPriceBrl: 21.9,
+          totalPriceBrl: 43.8,
+          totalProteinGrams: 640,
+          totalCalories: 3180,
+        },
+      ],
+      pantryItemsUsed: [],
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0][0])).toBe(
+      'http://localhost:8080/api/v1/planner/meal-plan'
+    );
+    const requestInit = fetchMock.mock.calls[0][1];
+    expect(requestInit?.method).toBe('POST');
+    expect(JSON.parse(String(requestInit?.body))).toMatchObject({
+      goal: 'HIPERTROFIA',
+      excludedTags: ['lactose'],
+      shoppingList: [expect.objectContaining({ foodId: 1, quantity: 2 })],
+    });
+    expect(response.source).toBe('API');
+    expect(response.days[0].meals[0].title).toBe('Frango grelhado com arroz');
+    expect(response.prepBatches[0].title).toBe('Marmitas de Frango Desfiado');
+  });
+
+  it('builds deterministic 7-day Cardápio Semanal and prep batches on 404/405/501 using only Cesta Semanal + Despensa items and honoring restrictions', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ title: 'Not Found', status: 404 }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/problem+json' },
+      })
+    );
+
+    const plan = await rendePratoApi.generateWeeklyMealPlan({
+      goal: 'ECONOMIA_SAUDAVEL',
+      weeklyBudgetBrl: 110,
+      targetDailyProteinGrams: 95,
+      excludedTags: ['lactose', 'gluten', 'alto_sodio', 'acucar_adicionado'],
+      shoppingList: [
+        {
+          foodId: 1,
+          name: 'Peito de frango sem pele',
+          category: 'PROTEINA',
+          marketSection: 'Açougue e Ovos',
+          quantity: 2,
+          unitLabel: '1 kg',
+          unitPriceBrl: 21.9,
+          totalPriceBrl: 43.8,
+          totalProteinGrams: 640,
+          totalCalories: 3180,
+        },
+        {
+          foodId: 5,
+          name: 'Feijão carioca',
+          category: 'LEGUMINOSA',
+          marketSection: 'Mercearia',
+          quantity: 1,
+          unitLabel: '1 kg',
+          unitPriceBrl: 8.5,
+          totalPriceBrl: 8.5,
+          totalProteinGrams: 200,
+          totalCalories: 3290,
+        },
+      ],
+      pantryItemsUsed: [
+        {
+          foodId: 11,
+          name: 'Arroz branco tipo 1 cru',
+          category: 'CARBOIDRATO',
+          availableGrams: 1000,
+          totalProteinGrams: 72,
+          totalCalories: 3580,
+        },
+      ],
+    });
+
+    expect(plan.source).toBe('FALLBACK_LOCAL');
+    expect(plan.days).toHaveLength(7);
+    expect(plan.days[0].dayLabel).toBe('Segunda-feira');
+    expect(plan.prepBatches.length).toBeGreaterThanOrEqual(2);
+
+    const allIngredients = [
+      ...plan.days.flatMap((d) => d.meals.flatMap((m) => m.ingredients)),
+      ...plan.prepBatches.flatMap((b) => b.ingredients),
+    ];
+    expect(allIngredients.length).toBeGreaterThan(0);
+
+    const allowedIds = new Set([1, 5, 11]);
+    for (const ing of allIngredients) {
+      expect(allowedIds.has(ing.foodId)).toBe(true);
+    }
+    expect(
+      allIngredients.some((ing) => ing.foodId === 11 && ing.source === 'DESPENSA')
+    ).toBe(true);
+    expect(
+      allIngredients.some((ing) => ing.foodId === 1 && ing.source === 'CESTA')
+    ).toBe(true);
+
+    // Nenhuma sugestão viola lactose, glúten, alto sódio ou açúcar adicionado
+    const allText = JSON.stringify(plan).toLowerCase();
+    expect(allText).not.toMatch(
+      /\b(queijo|manteiga|requeijão|shoyu|farinha de trigo|mel)\b/
+    );
+    expect(allText).toMatch(/sem adição extra de sal/i);
+    expect(allText).toMatch(/sem açúcar adicionado/i);
+    expect(plan.educationalNote).toMatch(/educativ|nutricionista/i);
+
+    // Também aciona fallback em HTTP 405 e 501 (e adapta nome do Lote 2 sem mencionar arroz quando ausente)
+    for (const status of [405, 501]) {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response(JSON.stringify({ title: 'Not Implemented', status }), {
+          status,
+          headers: { 'Content-Type': 'application/problem+json' },
+        })
+      );
+      const fallbackPlan = await rendePratoApi.generateWeeklyMealPlan({
+        goal: 'ECONOMIA_SAUDAVEL',
+        weeklyBudgetBrl: 90,
+        targetDailyProteinGrams: 80,
+        shoppingList: [
+          {
+            foodId: 5,
+            name: 'Feijão carioca',
+            category: 'LEGUMINOSA',
+            marketSection: 'Mercearia',
+            quantity: 1,
+            unitLabel: '1 kg',
+            unitPriceBrl: 8.5,
+            totalPriceBrl: 8.5,
+            totalProteinGrams: 200,
+            totalCalories: 3290,
+          },
+        ],
+      });
+      expect(fallbackPlan.source).toBe('FALLBACK_LOCAL');
+      expect(fallbackPlan.prepBatches[0].title).toBe(
+        'Lote 2 — Carboidratos, grãos e leguminosas'
+      );
+    }
+  });
+
+  it('propagates network, malformed response (502), or 5xx failures when generating WeeklyMealPlan', async () => {
+    vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+    await expect(
+      rendePratoApi.generateWeeklyMealPlan({
+        goal: 'HIPERTROFIA',
+        weeklyBudgetBrl: 130,
+        targetDailyProteinGrams: 130,
+        shoppingList: [],
+      })
+    ).rejects.toMatchObject({ kind: 'network' });
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ title: 'Internal Error', status: 500 }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/problem+json' },
+      })
+    );
+
+    await expect(
+      rendePratoApi.generateWeeklyMealPlan({
+        goal: 'HIPERTROFIA',
+        weeklyBudgetBrl: 130,
+        targetDailyProteinGrams: 130,
+        shoppingList: [],
+      })
+    ).rejects.toMatchObject({ kind: 'http', status: 500 });
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ invalid: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+
+    await expect(
+      rendePratoApi.generateWeeklyMealPlan({
+        goal: 'HIPERTROFIA',
+        weeklyBudgetBrl: 130,
+        targetDailyProteinGrams: 130,
+        shoppingList: [],
+      })
+    ).rejects.toMatchObject({ kind: 'http', status: 502 });
+  });
 });

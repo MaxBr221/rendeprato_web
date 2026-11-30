@@ -103,6 +103,17 @@ export function ApiErrorAlert({ error, onRetry, contextLabel }: ApiErrorAlertPro
               Dica: tente aumentar um pouco o orçamento semanal ou remover alguma restrição alimentar.
             </p>
           )}
+
+          {onRetry && (error.status === undefined || error.status >= 500) && (
+            <button
+              type="button"
+              onClick={onRetry}
+              className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-rose-900 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-rose-800 active:scale-[0.99]"
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              Tentar conectar novamente
+            </button>
+          )}
         </div>
       </div>
     </section>

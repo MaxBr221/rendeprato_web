@@ -1,14 +1,35 @@
 import type {
+  FoodCategory,
   GoalType,
+  PantryItemUsedResponse,
   PlanSimulationResponse,
   ShoppingBasketItemResponse,
+  WeeklyMealPlanResponse,
 } from '../types/api';
+import { normalizeWeeklyMealPlanResponse } from './meal-plan';
+import { isValidPantryGrams } from './pantry';
 import type { BasketSubstitutionRecord } from './substitutions';
 
 const CHECKED_ITEMS_STORAGE_KEY = 'rendeprato:market-checked-items:v1';
 const ACTIVE_BASKET_STORAGE_KEY = 'rendeprato:active-basket:v1';
 const INSTALL_DISMISSED_STORAGE_KEY = 'rendeprato:pwa-install-dismissed:v1';
 const VISITOR_SIMULATED_STORAGE_KEY = 'rendeprato:visitor-simulated:v1';
+const PANTRY_ITEMS_STORAGE_KEY = 'rendeprato:pantry-items:v1';
+
+export interface PantryItemEntry {
+  foodId: number;
+  foodName: string;
+  category: FoodCategory;
+  unitLabel: string;
+  unitGrams: number;
+  availableGrams: number;
+  restrictionTags: string[];
+}
+
+export interface CachedMealPlanEntry {
+  signature: string;
+  plan: WeeklyMealPlanResponse;
+}
 
 export interface PersistedBasketSession {
   result: PlanSimulationResponse;
@@ -19,6 +40,7 @@ export interface PersistedBasketSession {
   customPricesBrl: Record<number, number>;
   lastSimulatedCustomPrices: Record<number, number>;
   appliedSubstitutions?: BasketSubstitutionRecord[];
+  cachedMealPlan?: CachedMealPlanEntry | null;
 }
 
 export function readStorageItem(key: string): string | null {
@@ -66,6 +88,20 @@ export function isGoalType(value: unknown): value is GoalType {
     value === 'HIPERTROFIA' ||
     value === 'EMAGRECIMENTO' ||
     value === 'ECONOMIA_SAUDAVEL'
+  );
+}
+
+function isPantryItemUsedResponse(value: unknown): value is PantryItemUsedResponse {
+  if (!isPlainObject(value)) {
+    return false;
+  }
+  return (
+    typeof value.foodId === 'number' &&
+    typeof value.name === 'string' &&
+    typeof value.category === 'string' &&
+    typeof value.availableGrams === 'number' &&
+    typeof value.totalProteinGrams === 'number' &&
+    typeof value.totalCalories === 'number'
   );
 }
 
@@ -145,6 +181,25 @@ function isSubstitutionRecord(value: unknown): value is BasketSubstitutionRecord
   );
 }
 
+function parseCachedMealPlanEntry(value: unknown): CachedMealPlanEntry | null {
+  if (!isPlainObject(value)) {
+    return null;
+  }
+  if (typeof value.signature !== 'string' || value.signature.length === 0) {
+    return null;
+  }
+  const normalizedPlan = normalizeWeeklyMealPlanResponse(value.plan, {
+    requireExplicitSource: true,
+  });
+  if (!normalizedPlan) {
+    return null;
+  }
+  return {
+    signature: value.signature,
+    plan: normalizedPlan,
+  };
+}
+
 export function loadActiveBasketSession(): PersistedBasketSession | null {
   const raw = readStorageItem(ACTIVE_BASKET_STORAGE_KEY);
   if (!raw) {
@@ -172,8 +227,21 @@ export function loadActiveBasketSession(): PersistedBasketSession | null {
       ? parsed.appliedSubstitutions.filter(isSubstitutionRecord)
       : [];
 
+    const cachedMealPlan = parseCachedMealPlanEntry(parsed.cachedMealPlan);
+
+    const safeResult: PlanSimulationResponse = {
+      ...parsed.result,
+      ...(Array.isArray(parsed.result.pantryItemsUsed)
+        ? {
+            pantryItemsUsed: parsed.result.pantryItemsUsed.filter(
+              isPantryItemUsedResponse
+            ),
+          }
+        : {}),
+    };
+
     return {
-      result: parsed.result,
+      result: safeResult,
       weeklyBudgetInput: parsed.weeklyBudgetInput,
       goal: parsed.goal,
       proteinTargetInput: parsed.proteinTargetInput,
@@ -181,6 +249,7 @@ export function loadActiveBasketSession(): PersistedBasketSession | null {
       customPricesBrl: parsed.customPricesBrl,
       lastSimulatedCustomPrices: parsed.lastSimulatedCustomPrices,
       appliedSubstitutions,
+      cachedMealPlan,
     };
   } catch {
     return null;
@@ -208,4 +277,44 @@ export function loadVisitorSimulated(): boolean {
 
 export function saveVisitorSimulated(simulated: boolean): void {
   writeStorageItem(VISITOR_SIMULATED_STORAGE_KEY, simulated ? 'true' : null);
+}
+
+function isPantryItemEntry(value: unknown): value is PantryItemEntry {
+  if (!isPlainObject(value)) {
+    return false;
+  }
+  return (
+    typeof value.foodId === 'number' &&
+    Number.isInteger(value.foodId) &&
+    value.foodId > 0 &&
+    typeof value.foodName === 'string' &&
+    typeof value.category === 'string' &&
+    typeof value.unitLabel === 'string' &&
+    typeof value.unitGrams === 'number' &&
+    value.unitGrams > 0 &&
+    typeof value.availableGrams === 'number' &&
+    isValidPantryGrams(value.availableGrams) &&
+    Array.isArray(value.restrictionTags) &&
+    value.restrictionTags.every((tag): tag is string => typeof tag === 'string')
+  );
+}
+
+export function loadPantryItems(): PantryItemEntry[] {
+  const raw = readStorageItem(PANTRY_ITEMS_STORAGE_KEY);
+  if (!raw) {
+    return [];
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed.filter(isPantryItemEntry);
+  } catch {
+    return [];
+  }
+}
+
+export function savePantryItems(items: PantryItemEntry[]): void {
+  writeStorageItem(PANTRY_ITEMS_STORAGE_KEY, JSON.stringify(items));
 }

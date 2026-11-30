@@ -4,10 +4,14 @@ import { parseBrlInput } from './format';
 import {
   loadActiveBasketSession,
   loadCheckedFoodIds,
+  loadPantryItems,
   loadVisitorSimulated,
   saveActiveBasketSession,
   saveCheckedFoodIds,
+  savePantryItems,
   saveVisitorSimulated,
+  type CachedMealPlanEntry,
+  type PantryItemEntry,
 } from './storage';
 import {
   localUserPreferencesAdapter,
@@ -21,7 +25,13 @@ import type {
   GoalType,
   PlanSimulationRequest,
   PlanSimulationResponse,
+  WeeklyMealPlanResponse,
 } from '../types/api';
+import {
+  mergePantryUpsert,
+  removePantryById,
+  toPantryItemRequests,
+} from './pantry';
 import {
   applyBasketSubstitutionWithHistory,
   sumAccumulatedSavings,
@@ -81,10 +91,20 @@ export function useBasketSession(
   const [checkedFoodIds, setCheckedFoodIds] = useState<number[]>(() =>
     loadCheckedFoodIds()
   );
+  const [pantryItems, setPantryItems] = useState<PantryItemEntry[]>(() =>
+    loadPantryItems()
+  );
+  const [cachedMealPlan, setCachedMealPlan] = useState<CachedMealPlanEntry | null>(
+    () => initialSession?.cachedMealPlan ?? null
+  );
 
   useEffect(() => {
     saveCheckedFoodIds(checkedFoodIds);
   }, [checkedFoodIds]);
+
+  useEffect(() => {
+    savePantryItems(pantryItems);
+  }, [pantryItems]);
 
   useEffect(() => {
     if (!basketSnapshot) {
@@ -99,6 +119,7 @@ export function useBasketSession(
       customPricesBrl,
       lastSimulatedCustomPrices,
       appliedSubstitutions: basketSnapshot.appliedSubstitutions,
+      cachedMealPlan,
     });
   }, [
     basketSnapshot,
@@ -108,6 +129,7 @@ export function useBasketSession(
     excludedTags,
     customPricesBrl,
     lastSimulatedCustomPrices,
+    cachedMealPlan,
   ]);
 
   const simulateMutation = useSimulatePlanMutation();
@@ -171,6 +193,7 @@ export function useBasketSession(
       setCheckedFoodIds((prev) =>
         prev.filter((id) => id !== sourceFoodId && id !== option.foodId)
       );
+      setCachedMealPlan(null);
     },
     []
   );
@@ -203,8 +226,16 @@ export function useBasketSession(
           )
         );
       }
+      setCachedMealPlan(null);
     },
     [basketSnapshot?.appliedSubstitutions]
+  );
+
+  const updateCachedMealPlan = useCallback(
+    (signature: string, plan: WeeklyMealPlanResponse) => {
+      setCachedMealPlan({ signature, plan });
+    },
+    []
   );
 
   const saveCurrentAsDefaultProfile = useCallback((): DefaultProfilePreferences | null => {
@@ -259,6 +290,24 @@ export function useBasketSession(
     setDefaultProfile(null);
   }, [preferencesPort]);
 
+  const upsertPantryItem = useCallback((entry: PantryItemEntry) => {
+    setPantryItems((prev) => mergePantryUpsert(prev, entry));
+  }, []);
+
+  const removePantryItem = useCallback((foodId: number) => {
+    setPantryItems((prev) => removePantryById(prev, foodId));
+  }, []);
+
+  const clearPantryItems = useCallback(() => {
+    setPantryItems([]);
+  }, []);
+
+  const replacePantryItems = useCallback((items: PantryItemEntry[]) => {
+    setPantryItems(
+      [...items].sort((a, b) => a.foodName.localeCompare(b.foodName, 'pt-BR'))
+    );
+  }, []);
+
   function runSimulation(
     request: PlanSimulationRequest,
     options: { mode?: SimulationMode; onSuccess?: () => void } = {}
@@ -271,6 +320,7 @@ export function useBasketSession(
     simulateMutation.mutate(request, {
       onSuccess: (data) => {
         setBasketSnapshot({ result: data, appliedSubstitutions: [] });
+        setCachedMealPlan(null);
         setLastSimulatedCustomPrices(snapshotCustomPrices);
         saveVisitorSimulated(true);
         setHasVisitorSimulated(true);
@@ -303,6 +353,7 @@ export function useBasketSession(
         : {}),
       ...(excludedTags.length > 0 ? { excludedTags } : {}),
       ...(customCount > 0 ? { customPricesBrl } : {}),
+      pantryItems: toPantryItemRequests(pantryItems),
     };
   }
 
@@ -341,6 +392,13 @@ export function useBasketSession(
     checkedFoodIds,
     toggleChecked,
     clearChecked,
+    pantryItems,
+    upsertPantryItem,
+    removePantryItem,
+    clearPantryItems,
+    replacePantryItems,
+    cachedMealPlan,
+    updateCachedMealPlan,
     applySubstitution,
     undoSubstitution,
     saveCurrentAsDefaultProfile,

@@ -11,7 +11,11 @@ import type {
   RefreshTokenRequest,
   RegisterRequest,
   UpdateUserProfileRequest,
+  UpsertUserPantryRequest,
+  UserPantryItemResponse,
   UserProfileResponse,
+  WeeklyMealPlanRequest,
+  WeeklyMealPlanResponse,
 } from '../types/api';
 import {
   loadAuthSession,
@@ -20,6 +24,10 @@ import {
   type AuthSession,
 } from './auth-session';
 import { normalizeExclusionTags } from './format';
+import {
+  buildFallbackWeeklyMealPlan,
+  normalizeWeeklyMealPlanResponse,
+} from './meal-plan';
 import {
   computeCatalogSubstitutions,
   MAX_SUBSTITUTION_OPTIONS,
@@ -301,5 +309,59 @@ export const rendePratoApi = {
       method: 'PUT',
       body: JSON.stringify(payload),
     });
+  },
+
+  listMyPantry(): Promise<UserPantryItemResponse[]> {
+    return requestAuthorizedJson<UserPantryItemResponse[]>('/api/v1/users/me/pantry');
+  },
+
+  upsertMyPantry(payload: UpsertUserPantryRequest): Promise<UserPantryItemResponse[]> {
+    return requestAuthorizedJson<UserPantryItemResponse[]>('/api/v1/users/me/pantry', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteMyPantryItem(foodId: number): Promise<void> {
+    return requestAuthorizedJson<void>(`/api/v1/users/me/pantry/${foodId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  resetMyPantry(): Promise<void> {
+    return requestAuthorizedJson<void>('/api/v1/users/me/pantry', {
+      method: 'DELETE',
+    });
+  },
+
+  async generateWeeklyMealPlan(
+    payload: WeeklyMealPlanRequest
+  ): Promise<WeeklyMealPlanResponse> {
+    try {
+      const response = await requestJson<unknown>(
+        '/api/v1/planner/meal-plan',
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }
+      );
+      const normalized = normalizeWeeklyMealPlanResponse(response);
+      if (!normalized) {
+        throw new ApiError({
+          message: 'Resposta inválida da API ao gerar o Cardápio Semanal.',
+          kind: 'http',
+          status: 502,
+        });
+      }
+      return normalized;
+    } catch (error) {
+      if (
+        isApiError(error) &&
+        (error.status === 404 || error.status === 405 || error.status === 501)
+      ) {
+        return buildFallbackWeeklyMealPlan(payload);
+      }
+      throw error;
+    }
   },
 };

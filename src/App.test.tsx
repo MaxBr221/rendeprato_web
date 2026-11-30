@@ -186,6 +186,7 @@ describe('RendePrato App', () => {
       weeklyBudgetBrl: 130,
       goal: 'HIPERTROFIA',
       excludedTags: ['lactose'],
+      pantryItems: [],
     });
 
     // Verifica resumo + nota educativa + seções do mercado
@@ -985,6 +986,12 @@ describe('RendePrato App', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
+      if (url.endsWith('/api/v1/users/me/pantry') && (!init?.method || init.method === 'GET')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
       if (url.endsWith('/api/v1/auth/logout')) {
         return new Response(null, { status: 204 });
       }
@@ -1100,6 +1107,12 @@ describe('RendePrato App', () => {
       }
       if (url.endsWith('/api/v1/users/me')) {
         return new Response(JSON.stringify(visitorUser), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/pantry')) {
+        return new Response(JSON.stringify([]), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
@@ -1220,6 +1233,12 @@ describe('RendePrato App', () => {
           defaultExcludedTags: body.defaultExcludedTags ?? remoteProfile.defaultExcludedTags,
         };
         return new Response(JSON.stringify(remoteProfile), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/pantry') && (!init?.method || init.method === 'GET')) {
+        return new Response(JSON.stringify([]), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
@@ -1363,6 +1382,12 @@ describe('RendePrato App', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
       }
+      if (url.endsWith('/api/v1/users/me/pantry') && (!init?.method || init.method === 'GET')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
       throw new Error(`Unexpected request: ${url}`);
     });
 
@@ -1446,6 +1471,12 @@ describe('RendePrato App', () => {
         return new Response(JSON.stringify({ title: 'Erro no servidor', status: 500 }), {
           status: 500,
           headers: { 'Content-Type': 'application/problem+json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/pantry') && (!init?.method || init.method === 'GET')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
         });
       }
       throw new Error(`Unexpected request: ${url}`);
@@ -1947,5 +1978,1059 @@ describe('RendePrato App', () => {
       /Economia acumulada/i
     );
     expect(screen.queryByRole('button', { name: /Desfazer troca/i })).not.toBeInTheDocument();
+  });
+
+  it('opens Pantry Drawer, filters by category/search, handles Restrição Alimentar conflicts and 1..50000g validation, sends pantryItems on simulate, shows R$ 0,00 usage in summary, persists and clears', async () => {
+    const user = userEvent.setup();
+    const simulationBodies: Array<Record<string, unknown>> = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/api/v1/foods')) {
+        return new Response(JSON.stringify(MOCK_FOODS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/planner/simulate')) {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        simulationBodies.push(body);
+        const pantryItems = (body.pantryItems ?? []) as Array<{
+          foodId: number;
+          availableGrams: number;
+        }>;
+        const usedRice = pantryItems.find((item) => item.foodId === 11);
+
+        return new Response(
+          JSON.stringify({
+            goal: 'HIPERTROFIA',
+            weeklyBudgetBrl: 130,
+            estimatedTotalBrl: usedRice ? 43.8 : 56.78,
+            remainingBudgetBrl: usedRice ? 86.2 : 73.22,
+            targetDailyProteinGrams: 130,
+            estimatedDailyProteinGrams: 120.0,
+            estimatedDailyCalories: 1900,
+            shoppingList: usedRice
+              ? [MOCK_SIMULATION.shoppingList[0]]
+              : MOCK_SIMULATION.shoppingList,
+            pantryItemsUsed: usedRice
+              ? [
+                  {
+                    foodId: 11,
+                    name: 'Arroz branco tipo 1 cru',
+                    category: 'CARBOIDRATO',
+                    availableGrams: usedRice.availableGrams,
+                    totalProteinGrams: 108,
+                    totalCalories: 5370,
+                  },
+                ]
+              : [],
+            notes: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+
+    const firstRender = renderApp();
+
+    // Abre Drawer "O que já tenho em casa" pela aba Simular
+    await user.click(
+      screen.getByRole('button', { name: /O que já tenho em casa/i })
+    );
+
+    const drawer = await screen.findByRole('dialog', {
+      name: /O que já tenho em casa/i,
+    });
+
+    // Marca Peito de frango inicialmente e depois filtra por Carboidrato + busca "Arroz"
+    await within(drawer).findByText('Peito de frango sem pele');
+    await user.click(
+      within(drawer).getByRole('button', { name: /Adicionar Peito de frango sem pele/i })
+    );
+
+    await user.click(within(drawer).getByRole('button', { name: 'Carboidrato' }));
+    const searchInput = within(drawer).getByLabelText(/Buscar alimento para a despensa/i);
+    await user.type(searchInput, 'Arroz');
+
+    await user.click(
+      within(drawer).getByRole('button', { name: /Adicionar Arroz branco tipo 1 cru/i })
+    );
+
+    // Incrementa Arroz com "+" (1000g -> 2000g), testa validação inválida 60000 e corrige para 1500g
+    await user.click(
+      within(drawer).getByRole('button', { name: /Aumentar Arroz branco tipo 1 cru/i })
+    );
+    const riceGramsInput = within(drawer).getByLabelText(
+      /Quantidade em gramas de Arroz branco tipo 1 cru/i
+    );
+    expect(riceGramsInput).toHaveValue(2000);
+
+    await user.clear(riceGramsInput);
+    await user.type(riceGramsInput, '60000');
+    expect(within(drawer).getByText(/Informe entre 1g e 50\.000g/i)).toBeInTheDocument();
+
+    await user.clear(riceGramsInput);
+    await user.type(riceGramsInput, '1500');
+
+    // Fecha Drawer, ativa "Sem carne" e reabre para validar aviso de conflito sem perder item salvo
+    await user.click(within(drawer).getByRole('button', { name: /Fechar despensa/i }));
+    await user.click(screen.getByRole('button', { name: 'Sem carne' }));
+
+    await user.click(screen.getByRole('button', { name: /O que já tenho em casa/i }));
+    const reopenedDrawer = await screen.findByRole('dialog', {
+      name: /O que já tenho em casa/i,
+    });
+    expect(reopenedDrawer).toHaveTextContent(
+      /Pausado nesta simulação por Restrição Alimentar ativa/i
+    );
+    expect(
+      within(reopenedDrawer).queryByRole('button', {
+        name: /Adicionar Peito de frango sem pele/i,
+      })
+    ).not.toBeInTheDocument();
+
+    // Remove o Peito de frango e simula diretamente pelo botão CTA do Drawer
+    await user.click(
+      within(reopenedDrawer).getByRole('button', {
+        name: /Remover Peito de frango sem pele da despensa/i,
+      })
+    );
+    await user.click(
+      within(reopenedDrawer).getByRole('button', { name: /Simular com esta despensa/i })
+    );
+
+    await waitFor(() => {
+      expect(simulationBodies).toHaveLength(1);
+    });
+    expect(simulationBodies[0].pantryItems).toEqual([
+      { foodId: 11, availableGrams: 1500 },
+    ]);
+
+    // Resumo mostra aproveitamento a R$ 0,00; Modo Mercado não repete Arroz na lista de compras
+    const pantryUsedSection = await screen.findByLabelText(/Aproveitado da sua Despensa/i);
+    expect(pantryUsedSection).toHaveTextContent(/Aproveitado da sua Despensa \(R\$ 0,00\)/i);
+    expect(pantryUsedSection).toHaveTextContent('Arroz branco tipo 1 cru');
+    expect(pantryUsedSection).toHaveTextContent(/1\.500g|1500g/i);
+    expect(pantryUsedSection).toHaveTextContent('108,0g prot');
+    expect(pantryUsedSection).toHaveTextContent('5.370 kcal');
+
+    const marketSection = screen.getByLabelText(
+      /Modo Mercado - Lista de compras por setor/i
+    );
+    expect(within(marketSection).queryByText('Arroz branco tipo 1 cru')).not.toBeInTheDocument();
+
+    // Persiste após reload e permite limpar pelo atalho do resumo
+    firstRender.unmount();
+    renderApp();
+    expect(screen.getByLabelText(/Aproveitado da sua Despensa/i)).toBeInTheDocument();
+
+    await user.click(
+      within(screen.getByLabelText(/Resumo da cesta simulada/i)).getByRole('button', {
+        name: /Despensa \(1\)/i,
+      })
+    );
+    const marketDrawer = await screen.findByRole('dialog', {
+      name: /O que já tenho em casa/i,
+    });
+    await user.click(
+      within(marketDrawer).getByRole('button', { name: /Limpar despensa/i })
+    );
+    await user.click(
+      within(marketDrawer).getByRole('button', { name: /Simular com esta despensa/i })
+    );
+
+    await waitFor(() => {
+      expect(simulationBodies).toHaveLength(2);
+    });
+    expect(simulationBodies[1].pantryItems).toEqual([]);
+    expect(
+      screen.queryByLabelText(/Aproveitado da sua Despensa/i)
+    ).not.toBeInTheDocument();
+  });
+
+  it('shows recoverable offline alert in Pantry Drawer when loading foods fails', async () => {
+    const user = userEvent.setup();
+    let failFoods = true;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/api/v1/foods')) {
+        if (failFoods) {
+          throw new TypeError('Failed to fetch');
+        }
+        return new Response(JSON.stringify(MOCK_FOODS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+
+    renderApp();
+
+    await user.click(
+      screen.getByRole('button', { name: /O que já tenho em casa/i })
+    );
+
+    const drawer = await screen.findByRole('dialog', {
+      name: /O que já tenho em casa/i,
+    });
+    await waitFor(() => {
+      expect(
+        within(drawer).getByRole('button', { name: /Tentar conectar novamente/i })
+      ).toBeInTheDocument();
+    });
+
+    failFoods = false;
+    await user.click(
+      within(drawer).getByRole('button', { name: /Tentar conectar novamente/i })
+    );
+
+    await within(drawer).findByText('Peito de frango sem pele');
+  });
+
+  it('hydrates Despensa from GET /api/v1/users/me/pantry on login without overwriting active Cesta Semanal, syncs PUT/DELETE/reset, and warns on sync failure', async () => {
+    const user = userEvent.setup();
+    const userAccount = {
+      id: 55,
+      name: 'Camila Alves',
+      email: 'camila@rendeprato.com.br',
+      role: 'USER' as const,
+      defaultWeeklyBudgetBrl: null,
+      defaultGoal: null,
+      defaultDailyProteinTargetGrams: null,
+      defaultExcludedTags: [],
+      createdAt: '2026-11-29T12:00:00Z',
+    };
+
+    const serverPantry = [
+      {
+        foodId: 11,
+        foodName: 'Arroz branco tipo 1 cru',
+        category: 'CARBOIDRATO' as const,
+        unitLabel: 'pacote 1 kg',
+        unitGrams: 1000,
+        availableGrams: 2000,
+        updatedAt: '2026-11-29T12:00:00Z',
+      },
+    ];
+
+    const putPayloads: unknown[] = [];
+    const deletedFoodIds: string[] = [];
+    let failReset = true;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (url.endsWith('/api/v1/planner/simulate')) {
+        return new Response(JSON.stringify(MOCK_SIMULATION), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/foods')) {
+        return new Response(JSON.stringify(MOCK_FOODS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/auth/login')) {
+        return new Response(
+          JSON.stringify({
+            tokenType: 'Bearer',
+            accessToken: 'jwt-camila',
+            refreshToken: 'refresh-camila',
+            expiresInSeconds: 900,
+            user: userAccount,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/users/me') && method === 'GET') {
+        return new Response(JSON.stringify(userAccount), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/pantry') && method === 'GET') {
+        return new Response(JSON.stringify(serverPantry), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/pantry') && method === 'PUT') {
+        const body = JSON.parse(String(init?.body));
+        putPayloads.push(body);
+        return new Response(JSON.stringify(serverPantry), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.match(/\/api\/v1\/users\/me\/pantry\/\d+$/) && method === 'DELETE') {
+        deletedFoodIds.push(url.split('/').pop()!);
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith('/api/v1/users/me/pantry') && method === 'DELETE') {
+        if (failReset) {
+          return new Response(JSON.stringify({ title: 'Indisponivel', status: 503 }), {
+            status: 503,
+            headers: { 'Content-Type': 'application/problem+json' },
+          });
+        }
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    renderApp();
+
+    // 1) Visitante simula Cesta Semanal primeiro
+    await user.click(screen.getByRole('button', { name: /Montar cesta da semana/i }));
+    await screen.findByLabelText(/Resumo da cesta simulada/i);
+
+    // 2) Faz login -> hidrata Despensa do servidor sem perder a Cesta Semanal no Modo Mercado
+    await user.click(screen.getByRole('button', { name: /^Entrar$/i }));
+    const authDialog = screen.getByRole('dialog');
+    await user.type(within(authDialog).getByLabelText(/E-mail/i), 'camila@rendeprato.com.br');
+    await user.type(within(authDialog).getByLabelText(/Senha/i), 'SenhaCamila123');
+    await user.click(within(authDialog).getByRole('button', { name: /Entrar na conta/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Despensa \(1\)/i })).toBeInTheDocument();
+    });
+    expect(screen.getByText('Peito de frango sem pele')).toBeInTheDocument();
+
+    // 3) Abre Drawer, ajusta Arroz (PUT), adiciona e remove Peito de frango (PUT + DELETE /{foodId})
+    await user.click(screen.getByRole('button', { name: /Despensa \(1\)/i }));
+    const drawer = await screen.findByRole('dialog', { name: /O que já tenho em casa/i });
+    expect(drawer).toHaveTextContent(/sincronizada automaticamente com sua conta/i);
+
+    await user.click(
+      within(drawer).getByRole('button', { name: /Aumentar Arroz branco tipo 1 cru/i })
+    );
+    await waitFor(() => {
+      expect(putPayloads).toContainEqual({
+        items: [{ foodId: 11, availableGrams: 3000 }],
+      });
+    });
+
+    await within(drawer).findByText('Peito de frango sem pele');
+    await user.click(
+      within(drawer).getByRole('button', { name: /Adicionar Peito de frango sem pele/i })
+    );
+    await waitFor(() => {
+      expect(putPayloads).toContainEqual({
+        items: [{ foodId: 1, availableGrams: 1000 }],
+      });
+    });
+
+    await user.click(
+      within(drawer).getByRole('button', {
+        name: /Remover Peito de frango sem pele da despensa/i,
+      })
+    );
+    await waitFor(() => {
+      expect(deletedFoodIds).toEqual(['1']);
+    });
+
+    // 4) Falha ao limpar despensa -> mantém estado local limpo e exibe alerta honesto de sync
+    await user.click(within(drawer).getByRole('button', { name: /Limpar despensa/i }));
+    await waitFor(() => {
+      expect(
+        within(drawer).getByText(
+          /Sua Despensa foi salva neste aparelho, mas não foi possível sincronizar agora/i
+        )
+      ).toBeInTheDocument();
+    });
+    expect(drawer).toHaveTextContent(/Marque o que você já tem na despensa/i);
+  });
+
+  it('invites Visitante in Pantry Drawer to sign in and uploads local Despensa via PUT when remote pantry is empty', async () => {
+    const user = userEvent.setup();
+    const userAccount = {
+      id: 77,
+      name: 'Diego Nunes',
+      email: 'diego@rendeprato.com.br',
+      role: 'USER' as const,
+      defaultWeeklyBudgetBrl: null,
+      defaultGoal: null,
+      defaultDailyProteinTargetGrams: null,
+      defaultExcludedTags: [],
+      createdAt: '2026-11-29T12:00:00Z',
+    };
+
+    const uploadedBatches: unknown[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (url.includes('/api/v1/foods')) {
+        return new Response(JSON.stringify(MOCK_FOODS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/auth/register')) {
+        return new Response(
+          JSON.stringify({
+            tokenType: 'Bearer',
+            accessToken: 'jwt-diego',
+            refreshToken: 'refresh-diego',
+            expiresInSeconds: 900,
+            user: userAccount,
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/users/me') && method === 'GET') {
+        return new Response(JSON.stringify(userAccount), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/pantry') && method === 'GET') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/pantry') && method === 'PUT') {
+        const body = JSON.parse(String(init?.body));
+        uploadedBatches.push(body);
+        return new Response(
+          JSON.stringify([
+            {
+              foodId: 11,
+              foodName: 'Arroz branco tipo 1 cru',
+              category: 'CARBOIDRATO',
+              unitLabel: 'pacote 1 kg',
+              unitGrams: 1000,
+              availableGrams: 1000,
+              updatedAt: '2026-11-29T12:05:00Z',
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    renderApp();
+
+    await user.click(screen.getByRole('button', { name: /O que já tenho em casa/i }));
+    const drawer = await screen.findByRole('dialog', { name: /O que já tenho em casa/i });
+    await within(drawer).findByText('Arroz branco tipo 1 cru');
+    await user.click(
+      within(drawer).getByRole('button', { name: /Adicionar Arroz branco tipo 1 cru/i })
+    );
+
+    // Visitante vê convite no Drawer e cria conta -> upload em lote dos itens locais
+    await user.click(within(drawer).getByRole('button', { name: /Entrar para sincronizar/i }));
+    const authDialog = await screen.findByRole('dialog');
+    await user.type(within(authDialog).getByLabelText(/Nome/i), 'Diego Nunes');
+    await user.type(within(authDialog).getByLabelText(/E-mail/i), 'diego@rendeprato.com.br');
+    await user.type(within(authDialog).getByLabelText(/^Senha/i), 'SenhaDiego123');
+    await user.click(within(authDialog).getByRole('button', { name: /Criar minha conta/i }));
+
+    await waitFor(() => {
+      expect(uploadedBatches).toEqual([
+        { items: [{ foodId: 11, availableGrams: 1000 }] },
+      ]);
+    });
+  });
+
+  it('detects restriction conflict on server-hydrated pantry items, clears validation error on item removal, surfaces simulate errors in Drawer, and clears pantry on logout', async () => {
+    const user = userEvent.setup();
+    const userAccount = {
+      id: 88,
+      name: 'Marina Silva',
+      email: 'marina@rendeprato.com.br',
+      role: 'USER' as const,
+      defaultWeeklyBudgetBrl: 180,
+      defaultGoal: 'HIPERTROFIA' as const,
+      defaultDailyProteinTargetGrams: null,
+      defaultExcludedTags: ['carne'],
+      createdAt: '2026-11-29T12:00:00Z',
+    };
+
+    const serverPantryWithMeat = [
+      {
+        foodId: 1,
+        foodName: 'Peito de frango sem pele',
+        category: 'PROTEINA' as const,
+        unitLabel: '1 kg',
+        unitGrams: 1000,
+        availableGrams: 1000,
+        updatedAt: '2026-11-29T12:00:00Z',
+      },
+    ];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (url.includes('/api/v1/foods')) {
+        return new Response(JSON.stringify(MOCK_FOODS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/auth/login')) {
+        return new Response(
+          JSON.stringify({
+            tokenType: 'Bearer',
+            accessToken: 'jwt-marina',
+            refreshToken: 'refresh-marina',
+            expiresInSeconds: 900,
+            user: userAccount,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/auth/logout')) {
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith('/api/v1/users/me') && method === 'GET') {
+        return new Response(JSON.stringify(userAccount), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/pantry') && method === 'GET') {
+        return new Response(JSON.stringify(serverPantryWithMeat), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/pantry/1') && method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith('/api/v1/planner/simulate')) {
+        throw new TypeError('Failed to fetch');
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    renderApp();
+
+    // Faz login -> server hidrata Peito de frango (sem restrictionTags no DTO) + perfil com Sem carne
+    await user.click(screen.getByRole('button', { name: /^Entrar$/i }));
+    const authDialog = screen.getByRole('dialog');
+    await user.type(within(authDialog).getByLabelText(/E-mail/i), 'marina@rendeprato.com.br');
+    await user.type(within(authDialog).getByLabelText(/Senha/i), 'SenhaMarina123');
+    await user.click(within(authDialog).getByRole('button', { name: /Entrar na conta/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Minha conta: Marina/i })).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /O que já tenho em casa/i }));
+    const drawer = await screen.findByRole('dialog', { name: /O que já tenho em casa/i });
+
+    // Enriquecimento com catálogo não filtrado detecta tag "carne" -> mostra aviso de conflito
+    await waitFor(() => {
+      expect(drawer).toHaveTextContent(
+        /Pausado nesta simulação por Restrição Alimentar ativa/i
+      );
+    });
+
+    // Digita valor inválido (0), depois remove o item -> botão "Simular com esta despensa" reabilita!
+    const gramsInput = within(drawer).getByLabelText(
+      /Quantidade em gramas de Peito de frango sem pele/i
+    );
+    await user.clear(gramsInput);
+    await user.type(gramsInput, '0');
+    const simButton = within(drawer).getByRole('button', {
+      name: /Simular com esta despensa/i,
+    });
+    expect(simButton).toBeDisabled();
+
+    await user.click(
+      within(drawer).getByRole('button', {
+        name: /Remover Peito de frango sem pele da despensa/i,
+      })
+    );
+    expect(simButton).toBeEnabled();
+
+    // Falha de simulação acionada pelo Drawer é exibida dentro do próprio Drawer
+    await user.click(simButton);
+    await waitFor(() => {
+      expect(
+        within(drawer).getByRole('button', { name: /Tentar conectar novamente/i })
+      ).toBeInTheDocument();
+    });
+
+    // Sair da conta limpa a Despensa local para não vazar entre sessões
+    await user.click(within(drawer).getByRole('button', { name: /Fechar despensa/i }));
+    await user.click(screen.getByRole('button', { name: /Minha conta: Marina/i }));
+    const accountDialog = await screen.findByRole('dialog');
+    await user.click(within(accountDialog).getByRole('button', { name: /Sair da conta/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Despensa \(nenhum item marcado\)/i)).toBeInTheDocument();
+    });
+  });
+
+  it('switches to Cardápio & Marmitas keeping 3 mobile tabs, toggles Dia a dia and Roteiro de Marmitas linked to Cesta + Despensa, and returns to Lista de Compras', async () => {
+    const user = userEvent.setup();
+    const basketWithPantry: PlanSimulationResponse = {
+      goal: 'HIPERTROFIA',
+      weeklyBudgetBrl: 130,
+      estimatedTotalBrl: 43.8,
+      remainingBudgetBrl: 86.2,
+      targetDailyProteinGrams: 120,
+      estimatedDailyProteinGrams: 118,
+      estimatedDailyCalories: 1850,
+      shoppingList: [MOCK_SIMULATION.shoppingList[0]],
+      pantryItemsUsed: [
+        {
+          foodId: 11,
+          name: 'Arroz branco tipo 1 cru',
+          category: 'CARBOIDRATO',
+          availableGrams: 1000,
+          totalProteinGrams: 72,
+          totalCalories: 3580,
+        },
+      ],
+      notes: [],
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/planner/simulate')) {
+        return new Response(JSON.stringify(basketWithPantry), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/planner/meal-plan')) {
+        return new Response(JSON.stringify({ title: 'Not Found', status: 404 }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/problem+json' },
+        });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+
+    renderApp();
+
+    await user.click(screen.getByRole('button', { name: /Montar cesta da semana/i }));
+    await screen.findByLabelText(/Resumo da cesta simulada/i);
+
+    // Mantém estritamente 3 abas no rodapé móvel
+    const mobileNav = screen.getByRole('navigation', { name: /Navegação móvel/i });
+    expect(within(mobileNav).getAllByRole('button')).toHaveLength(3);
+
+    // Alterna para Cardápio & Marmitas pelo botão destacado no resumo ou alternador da Cesta
+    await user.click(
+      screen.getByRole('button', { name: /Ver Cardápio & Marmitas/i })
+    );
+
+    const mealSection = await screen.findByRole('region', {
+      name: /Cardápio Semanal e Roteiro de Marmitas/i,
+    });
+
+    expect(within(mealSection).getByText('Segunda-feira')).toBeInTheDocument();
+    expect(within(mealSection).getByText('Domingo')).toBeInTheDocument();
+    expect(within(mealSection).getAllByText(/Peito de frango sem pele/i).length).toBeGreaterThan(0);
+    expect(within(mealSection).getAllByText(/Despensa • R\$ 0,00/i).length).toBeGreaterThan(0);
+    expect(within(mealSection).getByText(/não substitui acompanhamento de nutricionista/i)).toBeInTheDocument();
+
+    // Filtra um dia específico pelas pílulas e restaura "Todos os 7 dias"
+    await user.click(within(mealSection).getByRole('button', { name: 'Segunda-feira' }));
+    expect(within(mealSection).getByText('Segunda-feira')).toBeInTheDocument();
+    expect(within(mealSection).queryByText('Domingo')).not.toBeInTheDocument();
+    await user.click(within(mealSection).getByRole('button', { name: /Todos os 7 dias/i }));
+    expect(within(mealSection).getByText('Domingo')).toBeInTheDocument();
+
+    // Alterna para Roteiro de Marmitas (preparo em lote)
+    await user.click(
+      within(mealSection).getByRole('button', { name: /Roteiro de Marmitas/i })
+    );
+    expect(
+      within(mealSection).getByText(/Lote 1 — Proteínas base da semana/i)
+    ).toBeInTheDocument();
+    expect(
+      within(mealSection).getByText(/Lote 2 — Arroz, grãos e leguminosas/i)
+    ).toBeInTheDocument();
+    expect(within(mealSection).getByText(/7 a 10 porções individuais/i)).toBeInTheDocument();
+
+    // Volta para Lista de Compras (Modo Mercado)
+    await user.click(screen.getByRole('button', { name: /Lista de Compras/i }));
+    expect(
+      screen.getByRole('heading', { name: /Modo Mercado/i })
+    ).toBeInTheDocument();
+  });
+
+  it('shows recoverable offline and 5xx alerts in Cardápio & Marmitas without discarding active Cesta Semanal', async () => {
+    const user = userEvent.setup();
+    let mealPlanFailureMode: 'offline' | '500' | null = 'offline';
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/planner/simulate')) {
+        return new Response(JSON.stringify(MOCK_SIMULATION), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/planner/meal-plan')) {
+        if (mealPlanFailureMode === 'offline') {
+          throw new TypeError('Failed to fetch');
+        }
+        if (mealPlanFailureMode === '500') {
+          return new Response(
+            JSON.stringify({ title: 'Erro interno', status: 500, detail: 'Falha temporária' }),
+            { status: 500, headers: { 'Content-Type': 'application/problem+json' } }
+          );
+        }
+        return new Response(JSON.stringify({ title: 'Not Found', status: 404 }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/problem+json' },
+        });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+
+    renderApp();
+
+    await user.click(screen.getByRole('button', { name: /Montar cesta da semana/i }));
+    await screen.findByLabelText(/Resumo da cesta simulada/i);
+
+    await user.click(screen.getByRole('button', { name: /^Cardápio & Marmitas$/i }));
+
+    const mealSection = await screen.findByRole('region', {
+      name: /Cardápio Semanal e Roteiro de Marmitas/i,
+    });
+    await waitFor(() => {
+      expect(
+        within(mealSection).getByRole('button', { name: /Tentar conectar novamente/i })
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByLabelText(/Resumo da cesta simulada/i)).toBeInTheDocument();
+
+    // Também exibe recuperação em erro HTTP 500 sem descartar a Cesta Semanal
+    mealPlanFailureMode = '500';
+    await user.click(
+      within(mealSection).getByRole('button', { name: /Tentar conectar novamente/i })
+    );
+    await waitFor(() => {
+      expect(within(mealSection).getByText('HTTP 500')).toBeInTheDocument();
+    });
+    expect(
+      within(mealSection).getByRole('button', { name: /Tentar conectar novamente/i })
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText(/Resumo da cesta simulada/i)).toBeInTheDocument();
+
+    mealPlanFailureMode = null;
+    await user.click(
+      within(mealSection).getByRole('button', { name: /Tentar conectar novamente/i })
+    );
+
+    await within(mealSection).findByText('Segunda-feira');
+  });
+
+  it('caches Cardápio & Marmitas in localStorage by basket signature, avoids refetch after reload offline, and supports legacy sessions', async () => {
+    const user = userEvent.setup();
+    let mealPlanCalls = 0;
+    let offlineMealPlan = false;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/planner/simulate')) {
+        return new Response(JSON.stringify(MOCK_SIMULATION), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/planner/meal-plan')) {
+        mealPlanCalls += 1;
+        if (offlineMealPlan) {
+          throw new TypeError('Failed to fetch');
+        }
+        return new Response(JSON.stringify({ title: 'Not Found', status: 404 }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/problem+json' },
+        });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+
+    const firstRender = renderApp();
+
+    await user.click(screen.getByRole('button', { name: /Montar cesta da semana/i }));
+    await screen.findByLabelText(/Resumo da cesta simulada/i);
+
+    await user.click(screen.getByRole('button', { name: /^Cardápio & Marmitas$/i }));
+    const firstMealSection = await screen.findByRole('region', {
+      name: /Cardápio Semanal e Roteiro de Marmitas/i,
+    });
+    await within(firstMealSection).findByText('Segunda-feira');
+    expect(mealPlanCalls).toBe(1);
+
+    // Recarrega offline: deve restaurar Cardápio Semanal salvo sem chamar a API
+    firstRender.unmount();
+    offlineMealPlan = true;
+
+    const secondRender = renderApp();
+    await user.click(screen.getByRole('button', { name: /^Cardápio & Marmitas$/i }));
+    const cachedMealSection = await screen.findByRole('region', {
+      name: /Cardápio Semanal e Roteiro de Marmitas/i,
+    });
+    expect(within(cachedMealSection).getByText('Segunda-feira')).toBeInTheDocument();
+    expect(
+      within(cachedMealSection).getAllByText(/Peito de frango sem pele/i).length
+    ).toBeGreaterThan(0);
+    expect(mealPlanCalls).toBe(1);
+    secondRender.unmount();
+
+    // Sessão legada no localStorage sem campo cachedMealPlan ou com cache corrompido carrega sem quebrar
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const key = window.localStorage.key(i);
+      if (!key) continue;
+      const raw = window.localStorage.getItem(key);
+      if (raw && raw.includes('"shoppingList"')) {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        parsed.cachedMealPlan = {
+          signature: 'corrupted',
+          plan: {
+            goal: 'HIPERTROFIA',
+            source: 'FALLBACK_LOCAL',
+            educationalNote: 'ok',
+            days: [{ dayKey: 'SEG', dayLabel: 'Segunda-feira', meals: [null] }],
+            prepBatches: [],
+          },
+        };
+        window.localStorage.setItem(key, JSON.stringify(parsed));
+      }
+    }
+
+    offlineMealPlan = false;
+    renderApp();
+    await user.click(screen.getByRole('button', { name: /^Cardápio & Marmitas$/i }));
+    const regeneratedMealSection = await screen.findByRole('region', {
+      name: /Cardápio Semanal e Roteiro de Marmitas/i,
+    });
+    await within(regeneratedMealSection).findByText('Segunda-feira');
+    expect(mealPlanCalls).toBe(2);
+  });
+
+  it('invalidates Cardápio & Marmitas cache and regenerates ingredients automatically after Troca Econômica and Desfazer troca', async () => {
+    const user = userEvent.setup();
+    let mealPlanCalls = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/planner/simulate')) {
+        return new Response(JSON.stringify(MOCK_SIMULATION), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/planner/substitutions')) {
+        return new Response(JSON.stringify({ title: 'Not Found', status: 404 }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/problem+json' },
+        });
+      }
+      if (url.includes('/api/v1/foods')) {
+        return new Response(JSON.stringify(MOCK_FOODS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/planner/meal-plan')) {
+        mealPlanCalls += 1;
+        return new Response(JSON.stringify({ title: 'Not Found', status: 404 }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/problem+json' },
+        });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+
+    renderApp();
+
+    await user.click(screen.getByRole('button', { name: /Montar cesta da semana/i }));
+    await screen.findByLabelText(/Resumo da cesta simulada/i);
+
+    await user.click(screen.getByRole('button', { name: /^Cardápio & Marmitas$/i }));
+    const initialSection = await screen.findByRole('region', {
+      name: /Cardápio Semanal e Roteiro de Marmitas/i,
+    });
+    expect(
+      within(initialSection).getAllByText(/Peito de frango sem pele/i).length
+    ).toBeGreaterThan(0);
+    expect(
+      within(initialSection).queryByText(/Proteína de soja texturizada/i)
+    ).not.toBeInTheDocument();
+    expect(mealPlanCalls).toBe(1);
+
+    // Volta para Lista de Compras e aplica Troca Econômica (Frango -> Proteína de soja)
+    await user.click(screen.getByRole('button', { name: /Lista de Compras/i }));
+    const chickenRow = screen
+      .getByText('Peito de frango sem pele')
+      .closest('li') as HTMLElement;
+    await user.click(
+      within(chickenRow).getByRole('button', { name: /Trocar por opção mais barata/i })
+    );
+    const comparisonPanel = await screen.findByRole('region', {
+      name: /Opções econômicas para Peito de frango sem pele/i,
+    });
+    await user.click(
+      within(comparisonPanel).getByRole('button', { name: /Trocar por esta/i })
+    );
+
+    // Cardápio & Marmitas regenera automaticamente com o substituto aplicado
+    await user.click(screen.getByRole('button', { name: /^Cardápio & Marmitas$/i }));
+    const swappedSection = await screen.findByRole('region', {
+      name: /Cardápio Semanal e Roteiro de Marmitas/i,
+    });
+    await waitFor(() => {
+      expect(
+        within(swappedSection).getAllByText(/Proteína de soja texturizada/i).length
+      ).toBeGreaterThan(0);
+    });
+    expect(
+      within(swappedSection).queryByText(/Peito de frango sem pele/i)
+    ).not.toBeInTheDocument();
+    expect(mealPlanCalls).toBe(2);
+
+    // Desfaz a troca na Lista de Compras -> Cardápio & Marmitas volta ao Frango
+    await user.click(screen.getByRole('button', { name: /Lista de Compras/i }));
+    const soyRow = screen
+      .getByText('Proteína de soja texturizada')
+      .closest('li') as HTMLElement;
+    await user.click(within(soyRow).getByRole('button', { name: /Desfazer troca/i }));
+
+    await user.click(screen.getByRole('button', { name: /^Cardápio & Marmitas$/i }));
+    const restoredSection = await screen.findByRole('region', {
+      name: /Cardápio Semanal e Roteiro de Marmitas/i,
+    });
+    await waitFor(() => {
+      expect(
+        within(restoredSection).getAllByText(/Peito de frango sem pele/i).length
+      ).toBeGreaterThan(0);
+    });
+    expect(
+      within(restoredSection).queryByText(/Proteína de soja texturizada/i)
+    ).not.toBeInTheDocument();
+    expect(mealPlanCalls).toBe(2);
+  });
+
+  it('honors active Restrição Alimentar filters and regenerates Cardápio & Marmitas when simulating with Despensa', async () => {
+    const user = userEvent.setup();
+    const initialPlantBasket: PlanSimulationResponse = {
+      goal: 'ECONOMIA_SAUDAVEL',
+      weeklyBudgetBrl: 130,
+      estimatedTotalBrl: 20.88,
+      remainingBudgetBrl: 109.12,
+      targetDailyProteinGrams: 110,
+      estimatedDailyProteinGrams: 95,
+      estimatedDailyCalories: 1650,
+      shoppingList: [
+        {
+          foodId: 8,
+          name: 'Proteína de soja texturizada',
+          category: 'PROTEINA',
+          marketSection: 'Mercearia',
+          quantity: 1,
+          unitLabel: 'pacote 400g',
+          unitPriceBrl: 7.9,
+          totalPriceBrl: 7.9,
+          totalProteinGrams: 200,
+          totalCalories: 1344,
+        },
+      ],
+      notes: [],
+    };
+    const pantryUpdatedBasket: PlanSimulationResponse = {
+      ...initialPlantBasket,
+      pantryItemsUsed: [
+        {
+          foodId: 11,
+          name: 'Arroz branco tipo 1 cru',
+          category: 'CARBOIDRATO',
+          availableGrams: 1000,
+          totalProteinGrams: 72,
+          totalCalories: 3580,
+        },
+      ],
+    };
+
+    let mealPlanCalls = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/planner/simulate')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          pantryItems?: Array<{ foodId: number; availableGrams: number }>;
+        };
+        const hasPantry = (body.pantryItems?.length ?? 0) > 0;
+        return new Response(
+          JSON.stringify(hasPantry ? pantryUpdatedBasket : initialPlantBasket),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/v1/foods')) {
+        return new Response(JSON.stringify(MOCK_FOODS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/planner/meal-plan')) {
+        mealPlanCalls += 1;
+        return new Response(JSON.stringify({ title: 'Not Found', status: 404 }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/problem+json' },
+        });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+
+    renderApp();
+
+    // Seleciona restrições antes de simular
+    await user.click(screen.getByRole('button', { name: 'Sem lactose' }));
+    await user.click(screen.getByRole('button', { name: 'Baixo sódio' }));
+    await user.click(screen.getByRole('button', { name: /Montar cesta da semana/i }));
+    await screen.findByLabelText(/Resumo da cesta simulada/i);
+
+    await user.click(screen.getByRole('button', { name: /^Cardápio & Marmitas$/i }));
+    const restrictedSection = await screen.findByRole('region', {
+      name: /Cardápio Semanal e Roteiro de Marmitas/i,
+    });
+    expect(
+      within(restrictedSection).getAllByText(/sem adição extra de sal/i).length
+    ).toBeGreaterThan(0);
+    expect(within(restrictedSection).queryByText(/queijo|manteiga/i)).not.toBeInTheDocument();
+    expect(mealPlanCalls).toBe(1);
+
+    // Adiciona item à Despensa e recalcula: Cardápio & Marmitas deve invalidar cache e exibir Despensa • R$ 0,00
+    await user.click(screen.getByRole('button', { name: /Despensa \(0\)/i }));
+    const drawer = await screen.findByRole('dialog', { name: /O que já tenho em casa/i });
+    await within(drawer).findByText('Arroz branco tipo 1 cru');
+    await user.click(
+      within(drawer).getByRole('button', { name: /Adicionar Arroz branco tipo 1 cru/i })
+    );
+    await user.click(
+      within(drawer).getByRole('button', { name: /Simular com esta despensa/i })
+    );
+
+    const updatedSection = await screen.findByRole('region', {
+      name: /Cardápio Semanal e Roteiro de Marmitas/i,
+    });
+    await waitFor(() => {
+      expect(
+        within(updatedSection).getAllByText(/Arroz branco tipo 1 cru/i).length
+      ).toBeGreaterThan(0);
+    });
+    expect(
+      within(updatedSection).getAllByText(/Despensa • R\$ 0,00/i).length
+    ).toBeGreaterThan(0);
+    expect(mealPlanCalls).toBe(2);
   });
 });
