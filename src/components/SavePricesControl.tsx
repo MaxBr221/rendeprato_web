@@ -1,37 +1,42 @@
 interface SavePricesButtonProps {
   isAuthenticated: boolean;
+  isSyncing?: boolean;
   onRequestAuth?: () => void;
-  onSaveLocalNotice: () => void;
+  onSyncPrices?: () => Promise<boolean> | void;
   className?: string;
 }
 
 /**
- * Botão contextual compartilhado entre Modo Mercado e Catálogo para registrar
- * Preços de Prateleira ou convidar Visitante a entrar.
+ * Botão contextual compartilhado entre Modo Mercado e Catálogo para salvar
+ * e sincronizar Preços de Prateleira ou convidar Visitante a entrar.
  */
 export function SavePricesButton({
   isAuthenticated,
+  isSyncing = false,
   onRequestAuth,
-  onSaveLocalNotice,
+  onSyncPrices,
   className = '',
 }: SavePricesButtonProps) {
-  if (!onRequestAuth) {
+  if (!onRequestAuth && !onSyncPrices) {
     return null;
   }
 
   return (
     <button
       type="button"
+      disabled={isSyncing}
       onClick={() => {
         if (!isAuthenticated) {
-          onRequestAuth();
+          onRequestAuth?.();
           return;
         }
-        onSaveLocalNotice();
+        if (onSyncPrices) {
+          void onSyncPrices();
+        }
       }}
       className={className}
     >
-      Salvar preços na conta
+      {isSyncing ? 'Salvando preços...' : 'Salvar preços na conta'}
     </button>
   );
 }
@@ -43,8 +48,7 @@ interface SavedPricesNoticeProps {
 }
 
 /**
- * Aviso transparente de que os Preços de Prateleira ficam no aparelho
- * até a entrega da sincronização regional na nuvem (BACK-004).
+ * Confirmação de sincronização dos Preços de Prateleira com a conta do Usuário (BACK-004).
  */
 export function SavedPricesNotice({
   visible,
@@ -56,9 +60,8 @@ export function SavedPricesNotice({
   }
 
   return (
-    <p className={className}>
-      Sessão ativa — seus Preços de Prateleira seguem salvos no aparelho e serão
-      sincronizados na nuvem com o módulo de preços regionais (BACK-004).
+    <p role="status" className={className}>
+      Preços do bairro salvos e sincronizados na conta.
     </p>
   );
 }

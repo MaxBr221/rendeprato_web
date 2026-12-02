@@ -39,7 +39,16 @@ export function parseBrlInput(raw: string): number | null {
   if (!Number.isFinite(parsed) || parsed <= 0) {
     return null;
   }
-  return Math.round(parsed * 100) / 100;
+  const rounded = Math.round(parsed * 100) / 100;
+  return rounded > 0 ? rounded : null;
+}
+
+export function parseCustomPriceInput(raw: string): number | null {
+  const parsed = parseBrlInput(raw);
+  if (parsed === null || parsed > 5000) {
+    return null;
+  }
+  return parsed;
 }
 
 export function formatPriceForInput(value: number): string {
@@ -169,6 +178,25 @@ export function calculateProteinPerReal(
   }
   const proteinInUnit = (proteinPer100g * unitGrams) / 100;
   return Math.round((proteinInUnit / priceBrl) * 100) / 100;
+}
+
+export const POSITIVE_INT_KEY_REGEX = /^[1-9]\d*$/;
+
+export function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function isPositivePriceMap(value: unknown): value is Record<number, number> {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  return Object.entries(value).every(
+    ([key, val]) =>
+      POSITIVE_INT_KEY_REGEX.test(key) &&
+      typeof val === 'number' &&
+      Number.isFinite(val) &&
+      val > 0
+  );
 }
 
 export function normalizeExclusionTags(tags?: readonly string[]): string[] {

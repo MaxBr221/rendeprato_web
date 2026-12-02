@@ -21,7 +21,7 @@ Para executar qualquer item seguindo todo o pipeline de engenharia (`setup-matt-
 | `FRONT-004` | `concluido` | Troca Econômica em 1 Clique na Lista | Botão "Trocar por opção mais barata" em cada item da cesta, exibindo opções equivalentes, economia em R$ e variação nutricional antes/depois da troca. | `BACK-006` |
 | `FRONT-005` | `concluido` | Tela/Drawer de Despensa ("O que já tenho em casa") | Interface simples para marcar alimentos que já estão em casa e descontar da simulação antes de gerar a lista de compras. | `BACK-005` |
 | `FRONT-006` | `concluido` | Visualização de Cardápio Semanal & Roteiro de Marmitas | Nova aba/visão exibindo as refeições organizadas por dia ou lote de preparo (marmitas), receitas práticas e ingredientes vinculados à cesta comprada. | `BACK-008` |
-| `FRONT-007` | `pendente` | Histórico de Cestas e Meus Preços Regionais | Página para consultar semanas anteriores, duplicar compra da semana e gerenciar os preços salvos do bairro sincronizados com a API. | `BACK-004`, `BACK-007` |
+| `FRONT-007` | `concluido` | Histórico de Cestas e Meus Preços Regionais | Página para consultar semanas anteriores, duplicar compra da semana e gerenciar os preços salvos do bairro sincronizados com a API. | `BACK-004`, `BACK-007` |
 
 ---
 
@@ -29,7 +29,7 @@ Para executar qualquer item seguindo todo o pipeline de engenharia (`setup-matt-
 
 | ID | Status | Título | Descrição / Entrega | Depende da API |
 | :--- | :--- | :--- | :--- | :--- |
-| `FRONT-008` | `pendente` | Leitor de Encarte de Supermercado (Câmera / Upload) | Fluxo mobile para fotografar/enviar foto do encarte, revisar em tabela os produtos/preços lidos pelo Gemini, corrigir algum valor se quiser e simular com as promoções. | `BACK-009` |
+| `FRONT-008` | `concluido` | Leitor de Encarte de Supermercado (Câmera / Upload) | Fluxo mobile para fotografar/enviar foto do encarte, revisar em tabela os produtos/preços lidos pelo Gemini, corrigir algum valor se quiser e simular com as promoções. | `BACK-009` |
 | `FRONT-009` | `pendente` | Card Visual Compartilhável & Exportação WhatsApp/PDF | Gerador de card visual pronto para Stories/Reels/TikTok ("Minha semana com Xg proteína/dia por R$ Y"), botão de copiar lista formatada para WhatsApp e download PDF. | `BACK-011` |
 | `FRONT-010` | `pendente` | Modo Mercado Offline-First + Sincronização | Persistir checklist e alterações de preço offline (para corredores de mercado sem sinal) e sincronizar automaticamente com o plano salvo ao reconectar. | `BACK-007` |
 | `FRONT-011` | `pendente` | Modo Família / Múltiplas Pessoas (condicional ao escopo) | Seletor opcional de pessoas/perfis na mesma casa durante a simulação da cesta. | `BACK-010` |

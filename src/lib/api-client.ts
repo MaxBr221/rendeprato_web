@@ -1,6 +1,9 @@
 import type {
   AuthTokenResponse,
+  CreateWeeklyPlanRequest,
+  DuplicateWeeklyPlanRequest,
   FindSubstitutionsRequest,
+  FlyerExtractionResponse,
   FoodCategory,
   FoodResponse,
   FoodSubstitutionsResponse,
@@ -10,12 +13,18 @@ import type {
   ProblemDetail,
   RefreshTokenRequest,
   RegisterRequest,
+  UpdatePlanItemMarketRequest,
   UpdateUserProfileRequest,
+  UpdateWeeklyPlanStatusRequest,
+  UpsertUserFoodPricesRequest,
   UpsertUserPantryRequest,
+  UserFoodPriceResponse,
   UserPantryItemResponse,
   UserProfileResponse,
   WeeklyMealPlanRequest,
   WeeklyMealPlanResponse,
+  WeeklyPlanDetailResponse,
+  WeeklyPlanSummaryResponse,
 } from '../types/api';
 import {
   loadAuthSession,
@@ -25,9 +34,18 @@ import {
 } from './auth-session';
 import { normalizeExclusionTags } from './format';
 import {
+  normalizeFlyerExtractionResponse,
+  normalizeFlyerFileMime,
+} from './flyer';
+import {
   buildFallbackWeeklyMealPlan,
   normalizeWeeklyMealPlanResponse,
 } from './meal-plan';
+import {
+  normalizeUserFoodPricesResponse,
+  normalizeWeeklyPlanDetailResponse,
+  normalizeWeeklyPlanSummariesResponse,
+} from './plans';
 import {
   computeCatalogSubstitutions,
   MAX_SUBSTITUTION_OPTIONS,
@@ -114,7 +132,7 @@ function mergeHeaders(init?: RequestInit): Record<string, string> {
   if (!merged.has('Accept')) {
     merged.set('Accept', 'application/json');
   }
-  if (init?.body && !merged.has('Content-Type')) {
+  if (init?.body && !(init.body instanceof FormData) && !merged.has('Content-Type')) {
     merged.set('Content-Type', 'application/json');
   }
   return Object.fromEntries(merged.entries());
@@ -220,7 +238,14 @@ async function requestAuthorizedJson<T>(path: string, init?: RequestInit): Promi
       throw error;
     }
     const refreshed = await refreshSessionSingleFlight();
-    return requestJson<T>(path, withBearer(init, refreshed.accessToken));
+    try {
+      return await requestJson<T>(path, withBearer(init, refreshed.accessToken));
+    } catch (retryError) {
+      if (isApiError(retryError) && retryError.status === 401) {
+        saveAuthSession(null, { expired: true });
+      }
+      throw retryError;
+    }
   }
 }
 
@@ -332,6 +357,188 @@ export const rendePratoApi = {
     return requestAuthorizedJson<void>('/api/v1/users/me/pantry', {
       method: 'DELETE',
     });
+  },
+
+  async listMyFoodPrices(): Promise<UserFoodPriceResponse[]> {
+    const raw = await requestAuthorizedJson<unknown>('/api/v1/users/me/food-prices');
+    const normalized = normalizeUserFoodPricesResponse(raw);
+    if (!normalized) {
+      throw new ApiError({
+        message: 'Resposta inválida da API ao listar seus Preços de Prateleira.',
+        kind: 'http',
+        status: 502,
+      });
+    }
+    return normalized;
+  },
+
+  async upsertMyFoodPrices(
+    payload: UpsertUserFoodPricesRequest
+  ): Promise<UserFoodPriceResponse[]> {
+    const raw = await requestAuthorizedJson<unknown>('/api/v1/users/me/food-prices', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+    const normalized = normalizeUserFoodPricesResponse(raw);
+    if (!normalized) {
+      throw new ApiError({
+        message: 'Resposta inválida da API ao salvar seus Preços de Prateleira.',
+        kind: 'http',
+        status: 502,
+      });
+    }
+    return normalized;
+  },
+
+  deleteMyFoodPrice(foodId: number): Promise<void> {
+    return requestAuthorizedJson<void>(`/api/v1/users/me/food-prices/${foodId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  resetMyFoodPrices(): Promise<void> {
+    return requestAuthorizedJson<void>('/api/v1/users/me/food-prices', {
+      method: 'DELETE',
+    });
+  },
+
+  async createPlan(
+    payload: CreateWeeklyPlanRequest
+  ): Promise<WeeklyPlanDetailResponse> {
+    const raw = await requestAuthorizedJson<unknown>('/api/v1/plans', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    const normalized = normalizeWeeklyPlanDetailResponse(raw);
+    if (!normalized) {
+      throw new ApiError({
+        message: 'Resposta inválida da API ao salvar seu Plano Semanal.',
+        kind: 'http',
+        status: 502,
+      });
+    }
+    return normalized;
+  },
+
+  async listPlans(): Promise<WeeklyPlanSummaryResponse[]> {
+    const raw = await requestAuthorizedJson<unknown>('/api/v1/plans');
+    const normalized = normalizeWeeklyPlanSummariesResponse(raw);
+    if (!normalized) {
+      throw new ApiError({
+        message: 'Resposta inválida da API ao listar seu histórico de semanas.',
+        kind: 'http',
+        status: 502,
+      });
+    }
+    return normalized;
+  },
+
+  async getPlan(planId: number): Promise<WeeklyPlanDetailResponse> {
+    const raw = await requestAuthorizedJson<unknown>(`/api/v1/plans/${planId}`);
+    const normalized = normalizeWeeklyPlanDetailResponse(raw);
+    if (!normalized) {
+      throw new ApiError({
+        message: 'Resposta inválida da API ao consultar o Plano Semanal.',
+        kind: 'http',
+        status: 502,
+      });
+    }
+    return normalized;
+  },
+
+  async updatePlanMarketItem(
+    planId: number,
+    itemId: number,
+    payload: UpdatePlanItemMarketRequest
+  ): Promise<WeeklyPlanDetailResponse> {
+    const raw = await requestAuthorizedJson<unknown>(
+      `/api/v1/plans/${planId}/items/${itemId}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    );
+    const normalized = normalizeWeeklyPlanDetailResponse(raw);
+    if (!normalized) {
+      throw new ApiError({
+        message: 'Resposta inválida da API ao atualizar item do Plano Semanal.',
+        kind: 'http',
+        status: 502,
+      });
+    }
+    return normalized;
+  },
+
+  async updatePlanStatus(
+    planId: number,
+    payload: UpdateWeeklyPlanStatusRequest
+  ): Promise<WeeklyPlanDetailResponse> {
+    const raw = await requestAuthorizedJson<unknown>(
+      `/api/v1/plans/${planId}/status`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    );
+    const normalized = normalizeWeeklyPlanDetailResponse(raw);
+    if (!normalized) {
+      throw new ApiError({
+        message: 'Resposta inválida da API ao atualizar o status do Plano Semanal.',
+        kind: 'http',
+        status: 502,
+      });
+    }
+    return normalized;
+  },
+
+  async duplicatePlan(
+    planId: number,
+    payload?: DuplicateWeeklyPlanRequest
+  ): Promise<WeeklyPlanDetailResponse> {
+    const raw = await requestAuthorizedJson<unknown>(
+      `/api/v1/plans/${planId}/duplicate`,
+      {
+        method: 'POST',
+        ...(payload ? { body: JSON.stringify(payload) } : {}),
+      }
+    );
+    const normalized = normalizeWeeklyPlanDetailResponse(raw);
+    if (!normalized) {
+      throw new ApiError({
+        message: 'Resposta inválida da API ao duplicar o Plano Semanal.',
+        kind: 'http',
+        status: 502,
+      });
+    }
+    return normalized;
+  },
+
+  deletePlan(planId: number): Promise<void> {
+    return requestAuthorizedJson<void>(`/api/v1/plans/${planId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async extractFlyerOffers(file: File): Promise<FlyerExtractionResponse> {
+    const normalizedFile =
+      (file.type ?? '').split(';')[0]?.trim().toLowerCase() === 'image/jpg'
+        ? normalizeFlyerFileMime(file, 'image/jpeg')
+        : file;
+    const formData = new FormData();
+    formData.append('file', normalizedFile);
+    const raw = await requestAuthorizedJson<unknown>('/api/v1/flyer/extract', {
+      method: 'POST',
+      body: formData,
+    });
+    const normalized = normalizeFlyerExtractionResponse(raw);
+    if (!normalized) {
+      throw new ApiError({
+        message: 'Resposta inválida da API ao ler as ofertas do encarte.',
+        kind: 'http',
+        status: 502,
+      });
+    }
+    return normalized;
   },
 
   async generateWeeklyMealPlan(

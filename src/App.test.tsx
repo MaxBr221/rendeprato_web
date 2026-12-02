@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { saveAuthSession, toAuthSession } from './lib/auth-session';
+import { saveActiveBasketSession } from './lib/storage';
 import type { FoodResponse, PlanSimulationResponse } from './types/api';
 
 const MOCK_FOODS: FoodResponse[] = [
@@ -992,6 +993,12 @@ describe('RendePrato App', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
+      if (url.endsWith('/api/v1/users/me/food-prices')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
       if (url.endsWith('/api/v1/auth/logout')) {
         return new Response(null, { status: 204 });
       }
@@ -1112,6 +1119,12 @@ describe('RendePrato App', () => {
         });
       }
       if (url.endsWith('/api/v1/users/me/pantry')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/food-prices')) {
         return new Response(JSON.stringify([]), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -1238,6 +1251,12 @@ describe('RendePrato App', () => {
         });
       }
       if (url.endsWith('/api/v1/users/me/pantry') && (!init?.method || init.method === 'GET')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/food-prices')) {
         return new Response(JSON.stringify([]), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -1388,6 +1407,12 @@ describe('RendePrato App', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
+      if (url.endsWith('/api/v1/users/me/food-prices')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
       throw new Error(`Unexpected request: ${url}`);
     });
 
@@ -1474,6 +1499,12 @@ describe('RendePrato App', () => {
         });
       }
       if (url.endsWith('/api/v1/users/me/pantry') && (!init?.method || init.method === 'GET')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/food-prices')) {
         return new Response(JSON.stringify([]), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -2261,6 +2292,12 @@ describe('RendePrato App', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
+      if (url.endsWith('/api/v1/users/me/food-prices') && method === 'GET') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
       if (url.endsWith('/api/v1/users/me/pantry') && method === 'PUT') {
         const body = JSON.parse(String(init?.body));
         putPayloads.push(body);
@@ -2398,6 +2435,12 @@ describe('RendePrato App', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
+      if (url.endsWith('/api/v1/users/me/food-prices') && method === 'GET') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
       if (url.endsWith('/api/v1/users/me/pantry') && method === 'PUT') {
         const body = JSON.parse(String(init?.body));
         uploadedBatches.push(body);
@@ -2502,6 +2545,12 @@ describe('RendePrato App', () => {
       }
       if (url.endsWith('/api/v1/users/me/pantry') && method === 'GET') {
         return new Response(JSON.stringify(serverPantryWithMeat), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/food-prices') && method === 'GET') {
+        return new Response(JSON.stringify([]), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
@@ -3032,5 +3081,2757 @@ describe('RendePrato App', () => {
       within(updatedSection).getAllByText(/Despensa • R\$ 0,00/i).length
     ).toBeGreaterThan(0);
     expect(mealPlanCalls).toBe(2);
+  });
+
+  it('hydrates Preços de Prateleira from cloud on login (cloud priority), uploads Visitante prices when cloud is empty, syncs updates/removals, and clears on logout', async () => {
+    const user = userEvent.setup();
+    const emptyCloudUser = {
+      id: 91,
+      name: 'Lucas Ferreira',
+      email: 'lucas@rendeprato.com.br',
+      role: 'USER' as const,
+      defaultWeeklyBudgetBrl: null,
+      defaultGoal: null,
+      defaultDailyProteinTargetGrams: null,
+      defaultExcludedTags: [],
+      createdAt: '2026-12-01T12:00:00Z',
+    };
+    const syncedUser = {
+      id: 92,
+      name: 'Renata Lima',
+      email: 'renata@rendeprato.com.br',
+      role: 'USER' as const,
+      defaultWeeklyBudgetBrl: null,
+      defaultGoal: null,
+      defaultDailyProteinTargetGrams: null,
+      defaultExcludedTags: [],
+      createdAt: '2026-12-01T12:00:00Z',
+    };
+
+    const uploadedBatches: unknown[] = [];
+    const deletedFoodIds: number[] = [];
+    let currentAccount: 'empty-cloud' | 'synced' = 'empty-cloud';
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (url.includes('/api/v1/foods')) {
+        return new Response(JSON.stringify(MOCK_FOODS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/auth/register')) {
+        return new Response(
+          JSON.stringify({
+            tokenType: 'Bearer',
+            accessToken: 'jwt-lucas',
+            refreshToken: 'refresh-lucas',
+            expiresInSeconds: 900,
+            user: emptyCloudUser,
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/auth/login')) {
+        currentAccount = 'synced';
+        return new Response(
+          JSON.stringify({
+            tokenType: 'Bearer',
+            accessToken: 'jwt-renata',
+            refreshToken: 'refresh-renata',
+            expiresInSeconds: 900,
+            user: syncedUser,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/auth/logout')) {
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith('/api/v1/users/me') && method === 'GET') {
+        return new Response(
+          JSON.stringify(currentAccount === 'empty-cloud' ? emptyCloudUser : syncedUser),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/users/me/pantry') && method === 'GET') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/food-prices') && method === 'GET') {
+        if (currentAccount === 'empty-cloud') {
+          return new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify([
+            {
+              foodId: 11,
+              foodName: 'Arroz branco tipo 1 cru',
+              unitLabel: 'pacote 1 kg',
+              defaultPriceBrl: 6.49,
+              customPriceBrl: 5.75,
+              updatedAt: '2026-12-01T10:00:00Z',
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/users/me/food-prices') && method === 'PUT') {
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        uploadedBatches.push(body);
+        return new Response(
+          JSON.stringify([
+            {
+              foodId: 1,
+              foodName: 'Peito de frango sem pele',
+              unitLabel: '1 kg',
+              defaultPriceBrl: 21.9,
+              customPriceBrl: body.items[0].priceBrl,
+              updatedAt: '2026-12-01T12:00:00Z',
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/users/me/food-prices/1') && method === 'DELETE') {
+        deletedFoodIds.push(1);
+        return new Response(null, { status: 204 });
+      }
+
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    renderApp();
+
+    // 1) Visitante define Preço de Prateleira no Catálogo e cria conta -> sobe em lote via PUT
+    await user.click(screen.getByRole('button', { name: /^Catálogo$/i }));
+    const catalog = await screen.findByLabelText(/Catálogo de alimentos/i);
+    await within(catalog).findByText('Peito de frango sem pele');
+    const chickenCard = within(catalog)
+      .getByText('Peito de frango sem pele')
+      .closest('article') as HTMLElement;
+    await user.click(within(chickenCard).getByRole('button', { name: /Personalizar preço/i }));
+    const priceInput = screen.getByLabelText(/Preço personalizado para Peito de frango sem pele/i);
+    await user.clear(priceInput);
+    await user.type(priceInput, '19,90');
+    await user.click(within(chickenCard).getByRole('button', { name: 'Salvar' }));
+
+    await user.click(screen.getByRole('button', { name: /^Entrar$/i }));
+    const authDialog = screen.getByRole('dialog');
+    await user.click(within(authDialog).getByRole('button', { name: /Criar conta/i }));
+    await user.type(within(authDialog).getByLabelText(/Nome completo/i), 'Lucas Ferreira');
+    await user.type(within(authDialog).getByLabelText(/E-mail/i), 'lucas@rendeprato.com.br');
+    await user.type(within(authDialog).getByLabelText(/Senha/i), 'SenhaLucas123');
+    await user.click(within(authDialog).getByRole('button', { name: /Criar minha conta/i }));
+
+    await waitFor(() => {
+      expect(uploadedBatches).toContainEqual({
+        items: [{ foodId: 1, priceBrl: 19.9 }],
+      });
+    });
+
+    // 2) Edita preço autenticado -> PUT; restaura padrão -> DELETE /{foodId}
+    await user.click(within(chickenCard).getByRole('button', { name: /Alterar preço salvo/i }));
+    const updatedInput = screen.getByLabelText(/Preço personalizado para Peito de frango sem pele/i);
+    await user.clear(updatedInput);
+    await user.type(updatedInput, '18,50');
+    await user.click(within(chickenCard).getByRole('button', { name: 'Salvar' }));
+
+    await waitFor(() => {
+      expect(uploadedBatches).toContainEqual({
+        items: [{ foodId: 1, priceBrl: 18.5 }],
+      });
+    });
+
+    await user.click(within(chickenCard).getByRole('button', { name: /Restaurar padrão/i }));
+    await waitFor(() => {
+      expect(deletedFoodIds).toEqual([1]);
+    });
+
+    // 3) Sai da conta e entra como Renata com preço conflituoso local (7,10) vs nuvem (5,75): nuvem vence
+    await user.click(screen.getByRole('button', { name: /Minha conta: Lucas/i }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: /Sair da conta/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^Entrar$/i })).toBeInTheDocument();
+    });
+
+    const riceCard = within(catalog)
+      .getByText('Arroz branco tipo 1 cru')
+      .closest('article') as HTMLElement;
+    await user.click(within(riceCard).getByRole('button', { name: /Personalizar preço/i }));
+    const riceInput = screen.getByLabelText(/Preço personalizado para Arroz branco tipo 1 cru/i);
+    await user.clear(riceInput);
+    await user.type(riceInput, '7,10');
+    await user.click(within(riceCard).getByRole('button', { name: 'Salvar' }));
+    expect(within(riceCard).getByText('R$ 7,10')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /^Entrar$/i }));
+    const loginDialog = screen.getByRole('dialog');
+    await user.type(within(loginDialog).getByLabelText(/E-mail/i), 'renata@rendeprato.com.br');
+    await user.type(within(loginDialog).getByLabelText(/Senha/i), 'SenhaRenata123');
+    await user.click(within(loginDialog).getByRole('button', { name: /Entrar na conta/i }));
+
+    await waitFor(() => {
+      expect(within(riceCard).getByText('R$ 5,75')).toBeInTheDocument();
+    });
+  });
+
+  it('syncs prices on clicking Salvar preços na conta and shows recoverable sync error offline without discarding local prices', async () => {
+    const user = userEvent.setup();
+    saveAuthSession(
+      toAuthSession({
+        tokenType: 'Bearer',
+        accessToken: 'jwt-sync-err',
+        refreshToken: 'refresh-sync-err',
+        expiresInSeconds: 900,
+        user: {
+          id: 93,
+          name: 'Ana Paulo',
+          email: 'ana@rendeprato.com.br',
+          role: 'USER',
+          defaultWeeklyBudgetBrl: null,
+          defaultGoal: null,
+          defaultDailyProteinTargetGrams: null,
+          defaultExcludedTags: [],
+          createdAt: '2026-12-01T12:00:00Z',
+        },
+      })
+    );
+
+    let failPut = true;
+    let putCalls = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (url.endsWith('/api/v1/users/me') && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            id: 93,
+            name: 'Ana Paulo',
+            email: 'ana@rendeprato.com.br',
+            role: 'USER',
+            defaultWeeklyBudgetBrl: null,
+            defaultGoal: null,
+            defaultDailyProteinTargetGrams: null,
+            defaultExcludedTags: [],
+            createdAt: '2026-12-01T12:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/users/me/pantry') && method === 'GET') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/food-prices') && method === 'GET') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/foods')) {
+        return new Response(JSON.stringify(MOCK_FOODS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/food-prices') && method === 'PUT') {
+        putCalls += 1;
+        if (failPut) {
+          throw new TypeError('Failed to fetch');
+        }
+        return new Response(
+          JSON.stringify([
+            {
+              foodId: 1,
+              foodName: 'Peito de frango sem pele',
+              unitLabel: '1 kg',
+              defaultPriceBrl: 21.9,
+              customPriceBrl: 18.9,
+              updatedAt: '2026-12-01T12:00:00Z',
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    renderApp();
+
+    await user.click(screen.getByRole('button', { name: /^Catálogo$/i }));
+    const catalog = await screen.findByLabelText(/Catálogo de alimentos/i);
+    await within(catalog).findByText('Peito de frango sem pele');
+    const chickenCard = within(catalog)
+      .getByText('Peito de frango sem pele')
+      .closest('article') as HTMLElement;
+
+    await user.click(within(chickenCard).getByRole('button', { name: /Personalizar preço/i }));
+    const priceInput = screen.getByLabelText(/Preço personalizado para Peito de frango sem pele/i);
+    await user.clear(priceInput);
+    await user.type(priceInput, '18,90');
+    await user.click(within(chickenCard).getByRole('button', { name: 'Salvar' }));
+
+    // Falha de rede preserva preço local (R$ 18,90) e mostra aviso recuperável
+    await waitFor(() => {
+      expect(screen.getByText(/API do RendePrato offline/i)).toBeInTheDocument();
+    });
+    expect(within(chickenCard).getByText('R$ 18,90')).toBeInTheDocument();
+
+    failPut = false;
+    await user.click(screen.getByRole('button', { name: /Salvar preços na conta/i }));
+    await waitFor(() => {
+      expect(putCalls).toBe(2);
+      expect(
+        screen.getByText(/Preços do bairro salvos e sincronizados na conta/i)
+      ).toBeInTheDocument();
+    });
+  });
+
+  it('saves active Cesta Semanal via POST /api/v1/plans, syncs item checks, toggles Concluir/Reabrir status, and unlinks on Troca Econômica', async () => {
+    const user = userEvent.setup();
+    const authUser = {
+      id: 94,
+      name: 'Bruno Dias',
+      email: 'bruno@rendeprato.com.br',
+      role: 'USER' as const,
+      defaultWeeklyBudgetBrl: null,
+      defaultGoal: null,
+      defaultDailyProteinTargetGrams: null,
+      defaultExcludedTags: [],
+      createdAt: '2026-12-01T12:00:00Z',
+    };
+    saveAuthSession(
+      toAuthSession({
+        tokenType: 'Bearer',
+        accessToken: 'jwt-bruno',
+        refreshToken: 'refresh-bruno',
+        expiresInSeconds: 900,
+        user: authUser,
+      })
+    );
+
+    const createdPayloads: Array<Record<string, unknown>> = [];
+    const itemPatches: Array<{ itemId: string; body: Record<string, unknown> }> = [];
+    const statusPatches: Array<{ status: string }> = [];
+    let serverStatus: 'ACTIVE' | 'COMPLETED' = 'ACTIVE';
+
+    const buildServerDetail = (checkedChicken: boolean) => ({
+      id: 77,
+      title: 'Cesta Hipertrofia',
+      status: serverStatus,
+      goal: 'HIPERTROFIA',
+      weeklyBudgetBrl: 130,
+      estimatedTotalBrl: 56.78,
+      checkedItemsTotalBrl: checkedChicken ? 43.8 : 0,
+      remainingBudgetBrl: 73.22,
+      overBudget: false,
+      totalItemsCount: 2,
+      checkedItemsCount: checkedChicken ? 1 : 0,
+      targetDailyProteinGrams: 130,
+      estimatedDailyProteinGrams: 112,
+      estimatedDailyCalories: 1477,
+      excludedTags: [],
+      items: [
+        {
+          id: 701,
+          foodId: 1,
+          name: 'Peito de frango sem pele',
+          category: 'PROTEINA',
+          marketSection: 'Acougue e Ovos',
+          quantity: 2,
+          unitLabel: '1 kg',
+          unitPriceBrl: 21.9,
+          totalPriceBrl: 43.8,
+          totalProteinGrams: 640,
+          totalCalories: 3180,
+          checked: checkedChicken,
+        },
+        {
+          id: 702,
+          foodId: 11,
+          name: 'Arroz branco tipo 1 cru',
+          category: 'CARBOIDRATO',
+          marketSection: 'Mercearia',
+          quantity: 2,
+          unitLabel: 'pacote 1 kg',
+          unitPriceBrl: 6.49,
+          totalPriceBrl: 12.98,
+          totalProteinGrams: 144,
+          totalCalories: 7160,
+          checked: false,
+        },
+      ],
+      pantryItemsUsed: [],
+      notes: [],
+      createdAt: '2026-12-01T12:00:00Z',
+      updatedAt: '2026-12-01T12:00:00Z',
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (url.endsWith('/api/v1/users/me') && method === 'GET') {
+        return new Response(JSON.stringify(authUser), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/pantry') && method === 'GET') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/food-prices') && method === 'GET') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/planner/simulate') && method === 'POST') {
+        return new Response(JSON.stringify(MOCK_SIMULATION), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/plans') && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        createdPayloads.push(body);
+        return new Response(JSON.stringify(buildServerDetail(false)), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.match(/\/api\/v1\/plans\/77\/items\/\d+$/) && method === 'PATCH') {
+        const itemId = url.split('/').pop() ?? '';
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        itemPatches.push({ itemId, body });
+        return new Response(JSON.stringify(buildServerDetail(Boolean(body.checked))), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/plans/77/status') && method === 'PATCH') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { status: 'ACTIVE' | 'COMPLETED' };
+        statusPatches.push(body);
+        serverStatus = body.status;
+        return new Response(JSON.stringify(buildServerDetail(true)), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/planner/substitutions')) {
+        return new Response(JSON.stringify({ title: 'Not Found', status: 404 }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/problem+json' },
+        });
+      }
+      if (url.includes('/api/v1/foods')) {
+        return new Response(JSON.stringify(MOCK_FOODS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    const firstRender = renderApp();
+
+    await user.click(screen.getByRole('button', { name: /Montar cesta da semana/i }));
+    await screen.findByLabelText(/Resumo da cesta simulada/i);
+
+    // 1) Salvar semana na conta grava Plano Semanal e exibe selo "Salva no histórico"
+    await user.click(screen.getByRole('button', { name: /Salvar semana na conta/i }));
+    await screen.findByText(/Salva no histórico/i);
+    expect(createdPayloads).toHaveLength(1);
+    expect(createdPayloads[0]).toMatchObject({
+      goal: 'HIPERTROFIA',
+      items: [
+        { foodId: 1, quantity: 2, unitPriceBrl: 21.9 },
+        { foodId: 11, quantity: 2, unitPriceBrl: 6.49 },
+      ],
+    });
+    expect(String(createdPayloads[0].title ?? '')).toMatch(/Hipertrofia/i);
+
+    // 2) Recarrega página: mantém vínculo do Plano Semanal e sincroniza checklist via PATCH
+    firstRender.unmount();
+    renderApp();
+    expect(screen.getByText(/Salva no histórico/i)).toBeInTheDocument();
+
+    const chickenCheckbox = screen.getByRole('checkbox', {
+      name: /Marcar Peito de frango sem pele no carrinho/i,
+    });
+    await user.click(chickenCheckbox);
+    await waitFor(() => {
+      expect(itemPatches).toContainEqual({ itemId: '701', body: { checked: true } });
+    });
+
+    // 3) Concluir compra -> status COMPLETED bloqueia edição até clicar em Reabrir semana
+    await user.click(screen.getByRole('button', { name: /Concluir compra/i }));
+    await waitFor(() => {
+      expect(statusPatches).toContainEqual({ status: 'COMPLETED' });
+    });
+    expect(screen.getByText(/Plano Semanal concluído/i)).toBeInTheDocument();
+    expect(
+      screen.getByRole('checkbox', { name: /Marcar Peito de frango sem pele no carrinho/i })
+    ).toBeDisabled();
+
+    await user.click(screen.getAllByRole('button', { name: /Reabrir semana/i })[0]);
+    await waitFor(() => {
+      expect(statusPatches).toContainEqual({ status: 'ACTIVE' });
+    });
+    expect(
+      screen.getByRole('checkbox', { name: /Marcar Peito de frango sem pele no carrinho/i })
+    ).not.toBeDisabled();
+
+    // 4) Aplicar Troca Econômica desvincula plano ativo e reabilita "Salvar semana na conta"
+    const chickenRow = screen
+      .getByText('Peito de frango sem pele')
+      .closest('li') as HTMLElement;
+    await user.click(
+      within(chickenRow).getByRole('button', { name: /Trocar por opção mais barata/i })
+    );
+    const comparisonPanel = await screen.findByRole('region', {
+      name: /Opções econômicas para Peito de frango sem pele/i,
+    });
+    await user.click(within(comparisonPanel).getByRole('button', { name: /Trocar por esta/i }));
+
+    expect(screen.queryByText(/Salva no histórico/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Salvar semana na conta/i })).toBeInTheDocument();
+  });
+
+  it('shows recoverable error when saving active Cesta Semanal fails offline and succeeds on retry', async () => {
+    const user = userEvent.setup();
+    const authUser = {
+      id: 95,
+      name: 'Clara Souza',
+      email: 'clara@rendeprato.com.br',
+      role: 'USER' as const,
+      defaultWeeklyBudgetBrl: null,
+      defaultGoal: null,
+      defaultDailyProteinTargetGrams: null,
+      defaultExcludedTags: [],
+      createdAt: '2026-12-01T12:00:00Z',
+    };
+    saveAuthSession(
+      toAuthSession({
+        tokenType: 'Bearer',
+        accessToken: 'jwt-clara',
+        refreshToken: 'refresh-clara',
+        expiresInSeconds: 900,
+        user: authUser,
+      })
+    );
+
+    let failCreate = true;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (url.endsWith('/api/v1/users/me') && method === 'GET') {
+        return new Response(JSON.stringify(authUser), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/pantry') && method === 'GET') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/food-prices') && method === 'GET') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/planner/simulate')) {
+        return new Response(JSON.stringify(MOCK_SIMULATION), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/plans') && method === 'POST') {
+        if (failCreate) {
+          throw new TypeError('Failed to fetch');
+        }
+        return new Response(
+          JSON.stringify({
+            id: 88,
+            title: 'Cesta Hipertrofia',
+            status: 'ACTIVE',
+            goal: 'HIPERTROFIA',
+            weeklyBudgetBrl: 130,
+            estimatedTotalBrl: 56.78,
+            checkedItemsTotalBrl: 0,
+            remainingBudgetBrl: 73.22,
+            overBudget: false,
+            totalItemsCount: 2,
+            checkedItemsCount: 0,
+            targetDailyProteinGrams: 130,
+            estimatedDailyProteinGrams: 134.2,
+            estimatedDailyCalories: 2150,
+            excludedTags: [],
+            items: [
+              {
+                id: 801,
+                foodId: 1,
+                name: 'Peito de frango sem pele',
+                category: 'PROTEINA',
+                marketSection: 'Acougue e Ovos',
+                quantity: 2,
+                unitLabel: '1 kg',
+                unitPriceBrl: 21.9,
+                totalPriceBrl: 43.8,
+                totalProteinGrams: 640,
+                totalCalories: 3180,
+                checked: false,
+              },
+            ],
+            pantryItemsUsed: [],
+            notes: [],
+            createdAt: '2026-12-01T12:00:00Z',
+            updatedAt: '2026-12-01T12:00:00Z',
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    renderApp();
+
+    await user.click(screen.getByRole('button', { name: /Montar cesta da semana/i }));
+    await screen.findByLabelText(/Resumo da cesta simulada/i);
+
+    await user.click(screen.getByRole('button', { name: /Salvar semana na conta/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/API do RendePrato offline/i)).toBeInTheDocument();
+    });
+    expect(screen.getByLabelText(/Resumo da cesta simulada/i)).toBeInTheDocument();
+
+    failCreate = false;
+    await user.click(screen.getByRole('button', { name: /Tentar conectar novamente/i }));
+    await screen.findByText(/Salva no histórico/i);
+  });
+
+  it('lists saved weeks in Histórico & Meus Preços, previews details, duplicates week with confirmation over unsaved local basket, recovers offline, and deletes plan keeping 3 mobile tabs', async () => {
+    const user = userEvent.setup();
+    const authUser = {
+      id: 96,
+      name: 'Rafael Costa',
+      email: 'rafael@rendeprato.com.br',
+      role: 'USER' as const,
+      defaultWeeklyBudgetBrl: null,
+      defaultGoal: null,
+      defaultDailyProteinTargetGrams: null,
+      defaultExcludedTags: [],
+      createdAt: '2026-12-01T12:00:00Z',
+    };
+    saveAuthSession(
+      toAuthSession({
+        tokenType: 'Bearer',
+        accessToken: 'jwt-rafael',
+        refreshToken: 'refresh-rafael',
+        expiresInSeconds: 900,
+        user: authUser,
+      })
+    );
+
+    let failPlansOnce = true;
+    let deletedIds: number[] = [];
+    const oldPlanSummary = {
+      id: 101,
+      title: 'Semana Econômica Passada',
+      status: 'COMPLETED' as const,
+      goal: 'ECONOMIA_SAUDAVEL' as const,
+      weeklyBudgetBrl: 110,
+      estimatedTotalBrl: 92.4,
+      checkedItemsTotalBrl: 92.4,
+      remainingBudgetBrl: 17.6,
+      overBudget: false,
+      totalItemsCount: 1,
+      checkedItemsCount: 1,
+      createdAt: '2026-11-24T12:00:00Z',
+      updatedAt: '2026-11-25T15:00:00Z',
+    };
+    const oldPlanDetail = {
+      id: 101,
+      title: 'Semana Econômica Passada',
+      status: 'COMPLETED' as const,
+      goal: 'ECONOMIA_SAUDAVEL' as const,
+      weeklyBudgetBrl: 110,
+      estimatedTotalBrl: 92.4,
+      checkedItemsTotalBrl: 92.4,
+      remainingBudgetBrl: 17.6,
+      overBudget: false,
+      totalItemsCount: 1,
+      checkedItemsCount: 1,
+      targetDailyProteinGrams: 105,
+      estimatedDailyProteinGrams: 110,
+      estimatedDailyCalories: 1790,
+      excludedTags: [],
+      items: [
+        {
+          id: 901,
+          foodId: 8,
+          name: 'Proteína de soja texturizada',
+          category: 'PROTEINA' as const,
+          marketSection: 'Mercearia',
+          quantity: 3,
+          unitLabel: 'pacote 400g',
+          unitPriceBrl: 7.9,
+          totalPriceBrl: 23.7,
+          totalProteinGrams: 600,
+          totalCalories: 4032,
+          checked: true,
+        },
+      ],
+      pantryItemsUsed: [],
+      notes: [],
+      createdAt: '2026-11-24T12:00:00Z',
+      updatedAt: '2026-11-25T15:00:00Z',
+    };
+    const duplicatedPlanDetail = {
+      ...oldPlanDetail,
+      id: 202,
+      title: 'Cópia Semana Econômica Passada',
+      status: 'ACTIVE' as const,
+      checkedItemsCount: 0,
+      checkedItemsTotalBrl: 0,
+      items: [{ ...oldPlanDetail.items[0], id: 902, checked: false }],
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (url.endsWith('/api/v1/users/me') && method === 'GET') {
+        return new Response(JSON.stringify(authUser), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/pantry') && method === 'GET') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/food-prices') && method === 'GET') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/planner/simulate')) {
+        return new Response(JSON.stringify(MOCK_SIMULATION), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/plans') && method === 'GET') {
+        if (failPlansOnce) {
+          failPlansOnce = false;
+          throw new TypeError('Failed to fetch');
+        }
+        const activeList = deletedIds.includes(101)
+          ? []
+          : [oldPlanSummary];
+        return new Response(JSON.stringify(activeList), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/plans/101') && method === 'GET') {
+        return new Response(JSON.stringify(oldPlanDetail), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/plans/101/duplicate') && method === 'POST') {
+        return new Response(JSON.stringify(duplicatedPlanDetail), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/plans/101') && method === 'DELETE') {
+        deletedIds.push(101);
+        return new Response(null, { status: 204 });
+      }
+
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    renderApp();
+
+    // 1) Mantém 3 abas móveis mesmo com botão Histórico & Preços no topo
+    const mobileNav = screen.getByRole('navigation', { name: /Navegação móvel/i });
+    expect(within(mobileNav).getAllByRole('button')).toHaveLength(3);
+
+    // 2) Simula cesta local não salva na conta para validar aviso ao duplicar
+    await user.click(screen.getByRole('button', { name: /Montar cesta da semana/i }));
+    await screen.findByLabelText(/Resumo da cesta simulada/i);
+
+    await user.click(screen.getByRole('button', { name: /Histórico & Preços/i }));
+    const drawer = await screen.findByRole('dialog', { name: /Histórico & Meus Preços/i });
+
+    // Falha inicial de rede é recuperável com "Tentar conectar novamente"
+    await within(drawer).findByRole('button', { name: /Tentar conectar novamente/i });
+    await user.click(
+      within(drawer).getByRole('button', { name: /Tentar conectar novamente/i })
+    );
+
+    await within(drawer).findByText('Semana Econômica Passada');
+    expect(within(drawer).getByText(/Concluída/i)).toBeInTheDocument();
+
+    // Consulta detalhes de uma semana
+    await user.click(within(drawer).getByRole('button', { name: /Ver detalhes/i }));
+    await within(drawer).findByText(/Proteína de soja texturizada/i);
+    expect(within(drawer).getByText(/105g/i)).toBeInTheDocument();
+
+    // Duplica semana -> solicita confirmação antes de substituir cesta local não salva
+    await user.click(within(drawer).getByRole('button', { name: /Duplicar compra da semana/i }));
+    expect(within(drawer).getByText(/não salva na conta/i)).toBeInTheDocument();
+    await user.click(within(drawer).getByRole('button', { name: /Confirmar e duplicar/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /Histórico & Meus Preços/i })).not.toBeInTheDocument();
+    });
+    expect(screen.getByText(/Salva no histórico \(Ativa\)/i)).toBeInTheDocument();
+    expect(screen.getByText('Proteína de soja texturizada')).toBeInTheDocument();
+    const duplicatedCheckbox = screen.getByRole('checkbox', {
+      name: /Marcar Proteína de soja texturizada no carrinho/i,
+    });
+    expect(duplicatedCheckbox).toHaveAttribute('aria-checked', 'false');
+
+    // Reabre painel e exclui semana 101
+    await user.click(screen.getByRole('button', { name: /Histórico & Preços/i }));
+    const reopened = await screen.findByRole('dialog', { name: /Histórico & Meus Preços/i });
+    await within(reopened).findByText('Semana Econômica Passada');
+    await user.click(within(reopened).getByRole('button', { name: /Excluir semana/i }));
+    await user.click(within(reopened).getByRole('button', { name: /Confirmar exclusão/i }));
+
+    await waitFor(() => {
+      expect(deletedIds).toEqual([101]);
+      expect(within(reopened).queryByText('Semana Econômica Passada')).not.toBeInTheDocument();
+    });
+  });
+
+  it('manages Meus Preços do Bairro inside Histórico & Meus Preços Drawer for Visitante and Usuário (edit, delete item, clear all)', async () => {
+    const user = userEvent.setup();
+    const authUser = {
+      id: 97,
+      name: 'Paula Beatriz',
+      email: 'paula@rendeprato.com.br',
+      role: 'USER' as const,
+      defaultWeeklyBudgetBrl: null,
+      defaultGoal: null,
+      defaultDailyProteinTargetGrams: null,
+      defaultExcludedTags: [],
+      createdAt: '2026-12-01T12:00:00Z',
+    };
+
+    const upserts: unknown[] = [];
+    const deletes: number[] = [];
+    let resetCalled = false;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (url.includes('/api/v1/foods')) {
+        return new Response(JSON.stringify(MOCK_FOODS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/auth/login')) {
+        return new Response(
+          JSON.stringify({
+            tokenType: 'Bearer',
+            accessToken: 'jwt-paula',
+            refreshToken: 'refresh-paula',
+            expiresInSeconds: 900,
+            user: authUser,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/users/me') && method === 'GET') {
+        return new Response(JSON.stringify(authUser), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/pantry') && method === 'GET') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/food-prices') && method === 'GET') {
+        return new Response(
+          JSON.stringify([
+            {
+              foodId: 1,
+              foodName: 'Peito de frango sem pele',
+              unitLabel: '1 kg',
+              defaultPriceBrl: 21.9,
+              customPriceBrl: 19.5,
+              updatedAt: '2026-12-01T12:00:00Z',
+            },
+            {
+              foodId: 11,
+              foodName: 'Arroz branco tipo 1 cru',
+              unitLabel: 'pacote 1 kg',
+              defaultPriceBrl: 6.49,
+              customPriceBrl: 5.8,
+              updatedAt: '2026-12-01T12:00:00Z',
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/users/me/food-prices') && method === 'PUT') {
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        upserts.push(body);
+        return new Response(
+          JSON.stringify([
+            {
+              foodId: 1,
+              foodName: 'Peito de frango sem pele',
+              unitLabel: '1 kg',
+              defaultPriceBrl: 21.9,
+              customPriceBrl: 17.9,
+              updatedAt: '2026-12-01T12:05:00Z',
+            },
+            {
+              foodId: 11,
+              foodName: 'Arroz branco tipo 1 cru',
+              unitLabel: 'pacote 1 kg',
+              defaultPriceBrl: 6.49,
+              customPriceBrl: 5.8,
+              updatedAt: '2026-12-01T12:00:00Z',
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/users/me/food-prices/11') && method === 'DELETE') {
+        deletes.push(11);
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith('/api/v1/users/me/food-prices') && method === 'DELETE') {
+        resetCalled = true;
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith('/api/v1/plans') && method === 'GET') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    renderApp();
+
+    // 1) Visitante define preço no Catálogo e abre Meus Preços do Bairro no painel
+    await user.click(screen.getByRole('button', { name: /^Catálogo$/i }));
+    const catalog = await screen.findByLabelText(/Catálogo de alimentos/i);
+    await within(catalog).findByText('Peito de frango sem pele');
+    const chickenCard = within(catalog)
+      .getByText('Peito de frango sem pele')
+      .closest('article') as HTMLElement;
+    await user.click(within(chickenCard).getByRole('button', { name: /Personalizar preço/i }));
+    const catInput = screen.getByLabelText(/Preço personalizado para Peito de frango sem pele/i);
+    await user.clear(catInput);
+    await user.type(catInput, '20,00');
+    await user.click(within(chickenCard).getByRole('button', { name: 'Salvar' }));
+
+    await user.click(screen.getByRole('button', { name: /Histórico & Preços/i }));
+    const drawer = await screen.findByRole('dialog', { name: /Histórico & Meus Preços/i });
+    await user.click(within(drawer).getByRole('button', { name: /Meus Preços do Bairro/i }));
+    expect(within(drawer).getByText('Peito de frango sem pele')).toBeInTheDocument();
+    expect(within(drawer).getByText(/R\$\s*20,00/)).toBeInTheDocument();
+
+    // Visitante clica para entrar e sincronizar
+    await user.click(within(drawer).getByRole('button', { name: /Entrar para sincronizar/i }));
+    const loginDialog = await screen.findByRole('dialog');
+    await user.type(within(loginDialog).getByLabelText(/E-mail/i), 'paula@rendeprato.com.br');
+    await user.type(within(loginDialog).getByLabelText(/Senha/i), 'SenhaPaula123');
+    await user.click(within(loginDialog).getByRole('button', { name: /Entrar na conta/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Minha conta: Paula/i })).toBeInTheDocument();
+    });
+
+    // Abre novamente Meus Preços do Bairro -> hidratado com Peito de frango (19,50) e Arroz (5,80)
+    await user.click(screen.getByRole('button', { name: /Histórico & Preços/i }));
+    const authDrawer = await screen.findByRole('dialog', { name: /Histórico & Meus Preços/i });
+    await user.click(within(authDrawer).getByRole('button', { name: /Meus Preços do Bairro/i }));
+
+    await within(authDrawer).findByText('Arroz branco tipo 1 cru');
+    expect(within(authDrawer).getByText(/R\$\s*19,50/)).toBeInTheDocument();
+    expect(within(authDrawer).getByText(/R\$\s*5,80/)).toBeInTheDocument();
+
+    // Edita Peito de frango para R$ 17,90 -> PUT
+    await user.click(
+      within(authDrawer).getByRole('button', { name: /Editar preço de Peito de frango sem pele/i })
+    );
+    const drawerInput = within(authDrawer).getByLabelText(
+      /Novo preço do bairro para Peito de frango sem pele/i
+    );
+    await user.clear(drawerInput);
+    await user.type(drawerInput, '17,90');
+    await user.click(within(authDrawer).getByRole('button', { name: /Salvar preço/i }));
+
+    await waitFor(() => {
+      expect(upserts).toContainEqual({ items: [{ foodId: 1, priceBrl: 17.9 }] });
+    });
+
+    // Remove Arroz individualmente -> DELETE /11
+    await user.click(
+      within(authDrawer).getByRole('button', { name: /Remover preço de Arroz branco tipo 1 cru/i })
+    );
+    await waitFor(() => {
+      expect(deletes).toEqual([11]);
+      expect(within(authDrawer).queryByText('Arroz branco tipo 1 cru')).not.toBeInTheDocument();
+    });
+
+    // Limpa todos os preços -> DELETE /api/v1/users/me/food-prices
+    await user.click(within(authDrawer).getByRole('button', { name: /Limpar todos os preços/i }));
+    await user.click(within(authDrawer).getByRole('button', { name: /Confirmar limpeza/i }));
+
+    await waitFor(() => {
+      expect(resetCalled).toBe(true);
+      expect(within(authDrawer).queryByText('Peito de frango sem pele')).not.toBeInTheDocument();
+    });
+  });
+
+  it('opens a COMPLETED week in Market Mode with confirmation, locks edits until Reabrir semana, supports shortcuts, and unlinks when deleting the active plan', async () => {
+    const user = userEvent.setup();
+    const authUser = {
+      id: 95,
+      name: 'Camila Rocha',
+      email: 'camila@rendeprato.com.br',
+      role: 'USER' as const,
+      defaultWeeklyBudgetBrl: null,
+      defaultGoal: null,
+      defaultDailyProteinTargetGrams: null,
+      defaultExcludedTags: [],
+      createdAt: '2026-12-01T12:00:00Z',
+    };
+
+    saveAuthSession(
+      toAuthSession({
+        tokenType: 'Bearer',
+        accessToken: 'jwt-camila',
+        refreshToken: 'refresh-camila',
+        expiresInSeconds: 900,
+        user: authUser,
+      })
+    );
+
+    let planStatus: 'ACTIVE' | 'COMPLETED' = 'COMPLETED';
+    let planExists = true;
+
+    const buildPlanDetail = () => ({
+      id: 77,
+      title: 'Semana Antiga',
+      goal: 'HIPERTROFIA' as const,
+      status: planStatus,
+      weeklyBudgetBrl: 130,
+      estimatedTotalBrl: 51.78,
+      remainingBudgetBrl: 78.22,
+      targetDailyProteinGrams: 130,
+      estimatedDailyProteinGrams: 134.2,
+      estimatedDailyCalories: 2150,
+      excludedTags: [],
+      checkedItemsCount: 1,
+      totalItemsCount: 2,
+      createdAt: '2026-11-24T12:00:00Z',
+      updatedAt: '2026-11-24T12:00:00Z',
+      items: [
+        {
+          id: 801,
+          foodId: 1,
+          name: 'Peito de frango sem pele',
+          category: 'PROTEINA' as const,
+          marketSection: 'Acougue e Ovos',
+          quantity: 2,
+          unitLabel: '1 kg',
+          unitPriceBrl: 19.5,
+          totalPriceBrl: 39.0,
+          totalProteinGrams: 640,
+          totalCalories: 3180,
+          checked: true,
+        },
+        {
+          id: 802,
+          foodId: 11,
+          name: 'Arroz branco tipo 1 cru',
+          category: 'CARBOIDRATO' as const,
+          marketSection: 'Mercearia',
+          quantity: 2,
+          unitLabel: 'pacote 1 kg',
+          unitPriceBrl: 6.39,
+          totalPriceBrl: 12.78,
+          totalProteinGrams: 144,
+          totalCalories: 7160,
+          checked: false,
+        },
+      ],
+      pantryItems: [],
+      notes: ['Semana salva de referência.'],
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (url.includes('/api/v1/foods')) {
+        return new Response(JSON.stringify(MOCK_FOODS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me') && method === 'GET') {
+        return new Response(JSON.stringify(authUser), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/pantry') && method === 'GET') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/food-prices') && method === 'GET') {
+        return new Response(
+          JSON.stringify([
+            {
+              foodId: 1,
+              foodName: 'Peito de frango sem pele',
+              unitLabel: '1 kg',
+              defaultPriceBrl: 21.9,
+              customPriceBrl: 19.5,
+              updatedAt: '2026-12-01T12:00:00Z',
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/planner/simulate') && method === 'POST') {
+        return new Response(JSON.stringify(MOCK_SIMULATION), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/plans') && method === 'GET') {
+        const list = planExists
+          ? [
+              {
+                id: 77,
+                title: 'Semana Antiga',
+                goal: 'HIPERTROFIA',
+                status: planStatus,
+                weeklyBudgetBrl: 130,
+                estimatedTotalBrl: 51.78,
+                targetDailyProteinGrams: 130,
+                estimatedDailyProteinGrams: 134.2,
+                checkedItemsCount: 1,
+                totalItemsCount: 2,
+                createdAt: '2026-11-24T12:00:00Z',
+                updatedAt: '2026-11-24T12:00:00Z',
+              },
+            ]
+          : [];
+        return new Response(JSON.stringify(list), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/plans/77') && method === 'GET') {
+        return new Response(JSON.stringify(buildPlanDetail()), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/plans/77/status') && method === 'PATCH') {
+        planStatus = 'ACTIVE';
+        return new Response(JSON.stringify(buildPlanDetail()), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/plans/77') && method === 'DELETE') {
+        planExists = false;
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`Unexpected call: ${method} ${url}`);
+    });
+
+    renderApp();
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Minha conta: Camila/i })).toBeInTheDocument();
+    });
+
+    // Cria cesta local não salva para disparar confirmação de sobrescrita ao abrir semana
+    await user.click(screen.getByRole('button', { name: /Montar cesta da semana/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Salvar semana na conta/i })).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /Histórico & Preços/i }));
+    const drawer = await screen.findByRole('dialog', { name: /Histórico & Meus Preços/i });
+    await within(drawer).findByText('Semana Antiga');
+
+    await user.click(
+      within(drawer).getByRole('button', { name: /Abrir no Modo Mercado \(Semana Antiga\)/i })
+    );
+    expect(
+      within(drawer).getByText(/Você tem uma Cesta Semanal local ainda não salva na conta/i)
+    ).toBeInTheDocument();
+
+    await user.click(within(drawer).getByRole('button', { name: /Confirmar e abrir/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /Histórico & Meus Preços/i })).not.toBeInTheDocument();
+      expect(screen.getByText(/Salva no histórico \(Concluída\)/i)).toBeInTheDocument();
+    });
+
+    // Estado COMPLETED bloqueia checklist, ajustes de preço, trocas, recálculo e limpar carrinho
+    expect(screen.getByText(/Plano Semanal concluído/i)).toBeInTheDocument();
+    expect(
+      screen.getByRole('checkbox', { name: /Marcar Peito de frango sem pele no carrinho/i })
+    ).toBeDisabled();
+    expect(screen.getAllByRole('button', { name: /Ajustar preço na prateleira/i })[0]).toBeDisabled();
+    expect(
+      screen.getByRole('button', { name: /Restaurar preço padrão de Peito de frango sem pele/i })
+    ).toBeDisabled();
+    expect(
+      screen.getByRole('button', { name: /Recalcular cesta com novos preços/i })
+    ).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Limpar carrinho/i })).toBeDisabled();
+
+    // Atalho "Gerenciar meus preços" no Modo Mercado abre aba Meus Preços do Bairro no drawer
+    await user.click(screen.getByRole('button', { name: /Gerenciar meus preços/i }));
+    const pricesDrawer = await screen.findByRole('dialog', { name: /Histórico & Meus Preços/i });
+    expect(within(pricesDrawer).getByText('Peito de frango sem pele')).toBeInTheDocument();
+    await user.click(within(pricesDrawer).getByRole('button', { name: /Fechar histórico e preços/i }));
+
+    // Reabrir semana pelo banner do Modo Mercado desbloqueia edição
+    const statusBanner = screen.getByText(/Plano Semanal concluído/i).closest('[role="status"]');
+    expect(statusBanner).not.toBeNull();
+    await user.click(
+      within(statusBanner as HTMLElement).getByRole('button', { name: /Reabrir semana/i })
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Salva no histórico \(Ativa\)/i)).toBeInTheDocument();
+      expect(
+        screen.getByRole('checkbox', { name: /Marcar Peito de frango sem pele no carrinho/i })
+      ).toBeEnabled();
+      expect(screen.getByRole('button', { name: /Limpar carrinho/i })).toBeEnabled();
+    });
+
+    // Atalho "Ver histórico" -> excluir plano atualmente ativo desvincula do Resumo
+    await user.click(screen.getByRole('button', { name: /Ver histórico/i }));
+    const historyDialog = await screen.findByRole('dialog', { name: /Histórico & Meus Preços/i });
+    await user.click(
+      within(historyDialog).getByRole('button', { name: /Excluir semana \(Semana Antiga\)/i })
+    );
+    await user.click(within(historyDialog).getByRole('button', { name: /Confirmar exclusão/i }));
+
+    await waitFor(() => {
+      expect(within(historyDialog).getByText(/Nenhum Plano Semanal salvo ainda/i)).toBeInTheDocument();
+    });
+
+    await user.click(within(historyDialog).getByRole('button', { name: /Fechar histórico e preços/i }));
+    expect(screen.queryByText(/Salva no histórico/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Salvar semana na conta/i })).toBeInTheDocument();
+  });
+
+  it('recovers failed startup food-prices GET without DELETE, resets prices via SimulatorForm, validates drawer prices, closes on Escape, and isolates account switch after expired session', async () => {
+    const user = userEvent.setup();
+    const userA = {
+      id: 95,
+      name: 'Camila Rocha',
+      email: 'camila@rendeprato.com.br',
+      role: 'USER' as const,
+      defaultWeeklyBudgetBrl: null,
+      defaultGoal: null,
+      defaultDailyProteinTargetGrams: null,
+      defaultExcludedTags: [],
+      createdAt: '2026-12-01T12:00:00Z',
+    };
+    const userB = {
+      id: 96,
+      name: 'Diego Martins',
+      email: 'diego@rendeprato.com.br',
+      role: 'USER' as const,
+      defaultWeeklyBudgetBrl: null,
+      defaultGoal: null,
+      defaultDailyProteinTargetGrams: null,
+      defaultExcludedTags: [],
+      createdAt: '2026-12-01T12:00:00Z',
+    };
+
+    saveActiveBasketSession({
+      result: MOCK_SIMULATION,
+      weeklyBudgetInput: '130',
+      goal: 'HIPERTROFIA',
+      proteinTargetInput: '130',
+      excludedTags: [],
+      customPricesBrl: { 1: 20.5 },
+      lastSimulatedCustomPrices: {},
+      appliedSubstitutions: [],
+      cachedMealPlan: null,
+      activePlan: {
+        planId: 88,
+        title: 'Semana Antiga A',
+        status: 'ACTIVE',
+        itemIdsByFoodId: { 1: 501, 11: 502 },
+      },
+    });
+
+    saveAuthSession(
+      toAuthSession({
+        tokenType: 'Bearer',
+        accessToken: 'jwt-camila',
+        refreshToken: 'refresh-camila',
+        expiresInSeconds: 900,
+        user: userA,
+      })
+    );
+
+    let failFoodsCatalog = true;
+    let failInitialPricesGet = true;
+    let simulateExpiredRefresh = false;
+    let activeUser: 'A' | 'B' = 'A';
+    let deletedAllPrices = false;
+    const putFoodPriceBodiesForB: unknown[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (url.includes('/api/v1/foods')) {
+        if (failFoodsCatalog) {
+          throw new TypeError('Offline');
+        }
+        return new Response(JSON.stringify(MOCK_FOODS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me') && method === 'GET') {
+        return new Response(JSON.stringify(activeUser === 'A' ? userA : userB), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/pantry') && method === 'GET') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/food-prices') && method === 'GET') {
+        if (activeUser === 'A' && failInitialPricesGet) {
+          return new Response(
+            JSON.stringify({ title: 'Erro', status: 500, detail: 'Falha temporária' }),
+            { status: 500, headers: { 'Content-Type': 'application/problem+json' } }
+          );
+        }
+        if (activeUser === 'B') {
+          return new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify([
+            {
+              foodId: 11,
+              foodName: 'Arroz branco tipo 1 cru',
+              unitLabel: 'pacote 1 kg',
+              defaultPriceBrl: 6.49,
+              customPriceBrl: 5.9,
+              updatedAt: '2026-12-01T12:00:00Z',
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/users/me/food-prices') && method === 'PUT') {
+        if (activeUser === 'B') {
+          putFoodPriceBodiesForB.push(JSON.parse(String(init?.body ?? '{}')));
+        }
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/food-prices') && method === 'DELETE') {
+        deletedAllPrices = true;
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith('/api/v1/plans') && method === 'GET') {
+        if (simulateExpiredRefresh) {
+          return new Response(JSON.stringify({ title: 'Unauthorized', status: 401 }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/problem+json' },
+          });
+        }
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/auth/refresh') && method === 'POST') {
+        return new Response(JSON.stringify({ title: 'Expired', status: 401 }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/problem+json' },
+        });
+      }
+      if (url.endsWith('/api/v1/auth/login') && method === 'POST') {
+        activeUser = 'B';
+        return new Response(
+          JSON.stringify({
+            tokenType: 'Bearer',
+            accessToken: 'jwt-diego',
+            refreshToken: 'refresh-diego',
+            expiresInSeconds: 900,
+            user: userB,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      throw new Error(`Unexpected call: ${method} ${url}`);
+    });
+
+    renderApp();
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Minha conta: Camila/i })).toBeInTheDocument();
+    });
+
+    // Startup GET /food-prices falhou -> NÃO enviou DELETE e manteve preço local para retentativa
+    expect(deletedAllPrices).toBe(false);
+
+    await user.click(screen.getByRole('button', { name: /Histórico & Preços/i }));
+    const drawer = await screen.findByRole('dialog', { name: /Histórico & Meus Preços/i });
+    await user.click(within(drawer).getByRole('button', { name: /Meus Preços do Bairro/i }));
+
+    // Recupera catálogo offline + valida limite superior > 5000,00
+    expect(await within(drawer).findByText(/carregar os nomes de referência do catálogo/i)).toBeInTheDocument();
+    expect(within(drawer).getByText('Alimento #1')).toBeInTheDocument();
+
+    failFoodsCatalog = false;
+    await user.click(
+      within(drawer).getByRole('button', { name: /Editar preço de Alimento #1/i })
+    );
+    const input = within(drawer).getByLabelText(/Novo preço do bairro para Alimento #1/i);
+    await user.clear(input);
+    await user.type(input, '5000,01');
+    await user.click(within(drawer).getByRole('button', { name: /Salvar preço/i }));
+    expect(
+      within(drawer).getByText(/Informe um preço entre R\$ 0,01 e R\$ 5\.000,00\./i)
+    ).toBeInTheDocument();
+    await user.click(within(drawer).getByRole('button', { name: /Cancelar/i }));
+
+    // Retenta GET inicial de /food-prices e depois recarrega catálogo
+    failInitialPricesGet = false;
+    const retryButtons = within(drawer).getAllByRole('button', {
+      name: /Tentar conectar novamente/i,
+    });
+    await user.click(retryButtons[0]);
+
+    await waitFor(() => {
+      expect(within(drawer).getByText('Arroz branco tipo 1 cru')).toBeInTheDocument();
+      expect(deletedAllPrices).toBe(false);
+    });
+
+    // Recupera catálogo offline via botão de tentar novamente dos alimentos
+    await user.click(
+      within(drawer).getByRole('button', { name: /Tentar conectar novamente/i })
+    );
+    await waitFor(() => {
+      expect(within(drawer).queryByText(/carregar os nomes de referência do catálogo/i)).not.toBeInTheDocument();
+    });
+
+    // Fecha drawer com Escape
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /Histórico & Meus Preços/i })).not.toBeInTheDocument();
+    });
+
+    // SimulatorForm -> "Restaurar preços padrão" chama DELETE /api/v1/users/me/food-prices
+    await user.click(screen.getAllByRole('button', { name: /Simular/i })[0]);
+    await user.click(await screen.findByRole('button', { name: /Restaurar preços padrão/i }));
+    await waitFor(() => {
+      expect(deletedAllPrices).toBe(true);
+    });
+
+    // Sessão expira sem logout explícito e User B faz login -> dados/plano de User A são limpos
+    simulateExpiredRefresh = true;
+    await user.click(screen.getByRole('button', { name: /Histórico & Preços/i }));
+    const expiredDrawer = await screen.findByRole('dialog', { name: /Histórico & Meus Preços/i });
+    const signInFromDrawer = await within(expiredDrawer).findByRole('button', {
+      name: /Entrar para ver histórico/i,
+    });
+    await user.click(signInFromDrawer);
+    const authDialog = await screen.findByRole('dialog');
+    await user.type(within(authDialog).getByLabelText(/E-mail/i), 'diego@rendeprato.com.br');
+    await user.type(within(authDialog).getByLabelText(/Senha/i), 'SenhaDiego123');
+    await user.click(within(authDialog).getByRole('button', { name: /Entrar na conta/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Minha conta: Diego/i })).toBeInTheDocument();
+    });
+    expect(putFoodPriceBodiesForB).toEqual([]);
+    await user.click(screen.getAllByRole('button', { name: /Mercado/i })[0]);
+    expect(screen.queryByText(/Salva no histórico/i)).not.toBeInTheDocument();
+  });
+
+  it('reverts Limpar carrinho failure, auto-locks plan to COMPLETED on 422 item update, and unlinks activePlan on recalculation and new simulation', async () => {
+    const user = userEvent.setup();
+    const authUser = {
+      id: 97,
+      name: 'Elena Nogueira',
+      email: 'elena@rendeprato.com.br',
+      role: 'USER' as const,
+      defaultWeeklyBudgetBrl: null,
+      defaultGoal: null,
+      defaultDailyProteinTargetGrams: null,
+      defaultExcludedTags: [],
+      createdAt: '2026-12-01T12:00:00Z',
+    };
+
+    saveAuthSession(
+      toAuthSession({
+        tokenType: 'Bearer',
+        accessToken: 'jwt-elena',
+        refreshToken: 'refresh-elena',
+        expiresInSeconds: 900,
+        user: authUser,
+      })
+    );
+
+    let failClearItem = true;
+    let return422OnItemCheck = false;
+    const itemPatchCalls: Array<{ itemId: string; checked: boolean }> = [];
+
+    const buildPlan = (checkedIds: number[], status: 'ACTIVE' | 'COMPLETED' = 'ACTIVE') => ({
+      id: 90,
+      title: 'Semana Elena',
+      goal: 'HIPERTROFIA' as const,
+      status,
+      weeklyBudgetBrl: 130,
+      estimatedTotalBrl: 56.78,
+      remainingBudgetBrl: 73.22,
+      targetDailyProteinGrams: 130,
+      estimatedDailyProteinGrams: 134.2,
+      estimatedDailyCalories: 2150,
+      excludedTags: [],
+      checkedItemsCount: checkedIds.length,
+      totalItemsCount: 2,
+      createdAt: '2026-12-01T12:00:00Z',
+      updatedAt: '2026-12-01T12:00:00Z',
+      items: [
+        {
+          id: 701,
+          foodId: 1,
+          name: 'Peito de frango sem pele',
+          category: 'PROTEINA' as const,
+          marketSection: 'Acougue e Ovos',
+          quantity: 2,
+          unitLabel: '1 kg',
+          unitPriceBrl: 21.9,
+          totalPriceBrl: 43.8,
+          totalProteinGrams: 640,
+          totalCalories: 3180,
+          checked: checkedIds.includes(1),
+        },
+        {
+          id: 702,
+          foodId: 11,
+          name: 'Arroz branco tipo 1 cru',
+          category: 'CARBOIDRATO' as const,
+          marketSection: 'Mercearia',
+          quantity: 2,
+          unitLabel: 'pacote 1 kg',
+          unitPriceBrl: 6.49,
+          totalPriceBrl: 12.98,
+          totalProteinGrams: 144,
+          totalCalories: 7160,
+          checked: checkedIds.includes(11),
+        },
+      ],
+      pantryItems: [],
+      notes: [],
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (url.includes('/api/v1/foods')) {
+        return new Response(JSON.stringify(MOCK_FOODS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me') && method === 'GET') {
+        return new Response(JSON.stringify(authUser), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/pantry') && method === 'GET') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/food-prices') && method === 'GET') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/food-prices') && method === 'PUT') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/planner/simulate') && method === 'POST') {
+        return new Response(JSON.stringify(MOCK_SIMULATION), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/plans') && method === 'POST') {
+        return new Response(JSON.stringify(buildPlan([])), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/plans/90/items/') && method === 'PATCH') {
+        const itemId = url.split('/').pop() ?? '';
+        const body = JSON.parse(String(init?.body ?? '{}')) as { checked: boolean };
+        itemPatchCalls.push({ itemId, checked: body.checked });
+
+        if (return422OnItemCheck) {
+          return new Response(
+            JSON.stringify({
+              title: 'Regra de negócio',
+              status: 422,
+              detail: 'Plano semanal concluído não pode ter itens alterados.',
+            }),
+            { status: 422, headers: { 'Content-Type': 'application/problem+json' } }
+          );
+        }
+        if (!body.checked && failClearItem && itemId === '701') {
+          return new Response(
+            JSON.stringify({ title: 'Erro interno', status: 500, detail: 'Falha ao limpar item' }),
+            { status: 500, headers: { 'Content-Type': 'application/problem+json' } }
+          );
+        }
+        if (body.checked && itemId === '701') {
+          return new Response(JSON.stringify(buildPlan([1])), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify(buildPlan([])), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/plans/90/status') && method === 'PATCH') {
+        return new Response(JSON.stringify(buildPlan([], 'ACTIVE')), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      throw new Error(`Unexpected call: ${method} ${url}`);
+    });
+
+    renderApp();
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Minha conta: Elena/i })).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /Montar cesta da semana/i }));
+    await user.click(await screen.findByRole('button', { name: /Salvar semana na conta/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Salva no histórico \(Ativa\)/i)).toBeInTheDocument();
+    });
+
+    // Marca Peito de frango -> depois Limpar carrinho falha com 500 e reverte para marcado
+    await user.click(
+      screen.getByRole('checkbox', { name: /Marcar Peito de frango sem pele no carrinho/i })
+    );
+    await waitFor(() => {
+      expect(screen.getByText(/No carrinho: 1 de 2 itens/i)).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /Limpar carrinho/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Falha ao limpar item/i)).toBeInTheDocument();
+      expect(
+        screen.getByRole('checkbox', { name: /Marcar Peito de frango sem pele no carrinho/i })
+      ).toHaveAttribute('aria-checked', 'true');
+    });
+
+    // Segunda tentativa de Limpar carrinho funciona com sucesso
+    failClearItem = false;
+    await user.click(screen.getByRole('button', { name: /Limpar carrinho/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/No carrinho: 0 de 2 itens/i)).toBeInTheDocument();
+    });
+
+    // PATCH retornando 422 bloqueia o plano automaticamente em COMPLETED
+    return422OnItemCheck = true;
+    await user.click(
+      screen.getByRole('checkbox', { name: /Marcar Arroz branco tipo 1 cru no carrinho/i })
+    );
+    await waitFor(() => {
+      expect(screen.getByText(/Salva no histórico \(Concluída\)/i)).toBeInTheDocument();
+      expect(screen.getByText(/reabra a semana para marcar itens/i)).toBeInTheDocument();
+      expect(
+        screen.getByRole('checkbox', { name: /Marcar Arroz branco tipo 1 cru no carrinho/i })
+      ).toHaveAttribute('aria-checked', 'false');
+    });
+
+    // Reabre para liberar edição e testa desvinculação em recálculo e em nova simulação
+    return422OnItemCheck = false;
+    await user.click(screen.getAllByRole('button', { name: /Reabrir semana/i })[0]);
+    await waitFor(() => {
+      expect(screen.getByText(/Salva no histórico \(Ativa\)/i)).toBeInTheDocument();
+    });
+
+    // Ajustar preço + recalcular desvincula activePlan
+    await user.click(screen.getAllByRole('button', { name: /Ajustar preço na prateleira/i })[0]);
+    const shelfInput = screen.getByLabelText(/Preço da unidade/i);
+    await user.clear(shelfInput);
+    await user.type(shelfInput, '18,90');
+    await user.click(screen.getByRole('button', { name: /Aplicar preço/i }));
+    await user.click(screen.getByRole('button', { name: /Recalcular cesta com novos preços/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByText(/Salva no histórico/i)).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Salvar semana na conta/i })).toBeInTheDocument();
+    });
+
+    // Salva novamente e faz nova simulação na aba Simular -> desvincula
+    await user.click(screen.getByRole('button', { name: /Salvar semana na conta/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Salva no histórico \(Ativa\)/i)).toBeInTheDocument();
+    });
+    await user.click(screen.getAllByRole('button', { name: /Simular/i })[0]);
+    await user.click(await screen.findByRole('button', { name: /Recalcular cesta da semana/i }));
+    await waitFor(() => {
+      expect(screen.queryByText(/Salva no histórico/i)).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Salvar semana na conta/i })).toBeInTheDocument();
+    });
+
+    expect(itemPatchCalls.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('opens Leitor de Encarte from simulator keeping 3 tabs, invites Visitante to sign in and resumes, validates file before upload, and handles 503 retry + empty extraction', async () => {
+    const user = userEvent.setup({ applyAccept: false });
+    const authUser = {
+      id: 98,
+      name: 'Rafael Moura',
+      email: 'rafael@rendeprato.com.br',
+      role: 'USER' as const,
+      defaultWeeklyBudgetBrl: null,
+      defaultGoal: null,
+      defaultDailyProteinTargetGrams: null,
+      defaultExcludedTags: [],
+      createdAt: '2026-12-01T12:00:00Z',
+    };
+
+    let extractAttempt = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (url.includes('/api/v1/foods')) {
+        return new Response(JSON.stringify(MOCK_FOODS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/auth/login') && method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            tokenType: 'Bearer',
+            accessToken: 'jwt-rafael',
+            refreshToken: 'refresh-rafael',
+            expiresInSeconds: 900,
+            user: authUser,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/users/me') && method === 'GET') {
+        return new Response(JSON.stringify(authUser), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/pantry') && method === 'GET') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/food-prices') && method === 'GET') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/flyer/extract') && method === 'POST') {
+        extractAttempt += 1;
+        if (extractAttempt === 1) {
+          return new Response(
+            JSON.stringify({
+              title: 'Serviço temporariamente indisponível',
+              status: 503,
+              detail: 'Gemini temporariamente indisponível para leitura do encarte.',
+            }),
+            { status: 503, headers: { 'Content-Type': 'application/problem+json' } }
+          );
+        }
+        if (extractAttempt === 2) {
+          return new Response(
+            JSON.stringify({
+              modelName: 'gemini-3.8-flash',
+              items: [],
+              suggestedCustomPricesBrl: {},
+              suggestedPromotionalFoodIds: [],
+              notes: [],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            modelName: 'gemini-3.8-flash',
+            items: [
+              {
+                extractedProduct: 'Peito de Frango 1kg',
+                extractedPriceBrl: 17.9,
+                extractedUnit: '1 kg',
+                suggestedFoodId: 1,
+                suggestedFoodName: 'Peito de frango sem pele',
+                catalogUnitLabel: '1 kg',
+                confidence: 'HIGH',
+              },
+            ],
+            suggestedCustomPricesBrl: { '1': 17.9 },
+            suggestedPromotionalFoodIds: [1],
+            notes: ['Revise antes de simular.'],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      throw new Error(`Unexpected call: ${method} ${url}`);
+    });
+
+    renderApp();
+
+    // Mantém estritamente 3 abas na navegação principal
+    const desktopNav = screen.getByRole('navigation', { name: /Navegação principal/i });
+    expect(within(desktopNav).getAllByRole('button')).toHaveLength(3);
+
+    // Visitante altera orçamento para validar preservação após login
+    const budgetInput = screen.getByLabelText(/Orçamento semanal/i);
+    await user.clear(budgetInput);
+    await user.type(budgetInput, '185');
+
+    await user.click(screen.getByRole('button', { name: /Ler encarte de ofertas/i }));
+    const visitorDrawer = await screen.findByRole('dialog', { name: /Leitor de Encarte/i });
+    expect(
+      within(visitorDrawer).getByRole('button', { name: /Entrar ou criar conta para ler encarte/i })
+    ).toBeInTheDocument();
+
+    // Visitante autentica e o Drawer Leitor de Encarte reabre automaticamente mantendo o orçamento
+    await user.click(
+      within(visitorDrawer).getByRole('button', { name: /Entrar ou criar conta para ler encarte/i })
+    );
+    const authDialog = await screen.findByRole('dialog');
+    await user.type(within(authDialog).getByLabelText(/E-mail/i), 'rafael@rendeprato.com.br');
+    await user.type(within(authDialog).getByLabelText(/Senha/i), 'SenhaRafael123');
+    await user.click(within(authDialog).getByRole('button', { name: /Entrar na conta/i }));
+
+    const drawer = await screen.findByRole('dialog', { name: /Leitor de Encarte/i });
+    expect(screen.getByLabelText(/Orçamento semanal/i)).toHaveValue('185');
+
+    // Pré-validação client-side: rejeita PDF e imagem > 5 MB sem chamar a API
+    const cameraInput = within(drawer).getByLabelText(/Tirar foto do encarte/i) as HTMLInputElement;
+    const galleryInput = within(drawer).getByLabelText(
+      /Escolher imagem da galeria/i
+    ) as HTMLInputElement;
+    expect(cameraInput.getAttribute('capture')).toBe('environment');
+
+    const badPdf = new File([new Uint8Array(1024)], 'encarte.pdf', { type: 'application/pdf' });
+    await user.upload(galleryInput, badPdf);
+    expect(within(drawer).getByRole('alert')).toHaveTextContent(/JPEG, PNG ou WebP/i);
+    expect(extractAttempt).toBe(0);
+
+    const oversizedPhoto = new File([new Uint8Array(5 * 1024 * 1024 + 1)], 'grande.jpg', {
+      type: 'image/jpeg',
+    });
+    await user.upload(cameraInput, oversizedPhoto);
+    expect(within(drawer).getByRole('alert')).toHaveTextContent(/limite de 5\s*MB/i);
+    expect(extractAttempt).toBe(0);
+
+    // Envia foto válida -> 503 -> retenta -> resposta vazia -> envia outra -> 1 item
+    const validPhoto1 = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0])], 'encarte-1.jpg', {
+      type: 'image/jpeg',
+    });
+    await user.upload(cameraInput, validPhoto1);
+
+    await waitFor(() => {
+      expect(
+        within(drawer).getByText(/Gemini temporariamente indisponível para leitura do encarte/i)
+      ).toBeInTheDocument();
+    });
+
+    await user.click(within(drawer).getByRole('button', { name: /Tentar conectar novamente/i }));
+
+    await waitFor(() => {
+      expect(
+        within(drawer).getByText(/Nenhuma oferta legível encontrada neste encarte/i)
+      ).toBeInTheDocument();
+    });
+
+    const validPhoto2 = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'encarte-2.png', {
+      type: 'image/png',
+    });
+    await user.upload(galleryInput, validPhoto2);
+
+    await waitFor(() => {
+      expect(within(drawer).getByText('Peito de Frango 1kg')).toBeInTheDocument();
+    });
+  });
+
+  it('reviews Ofertas de Encarte in an editable table: confidence labels, manual link for NONE rows, price validation, and lowest-price consolidation', async () => {
+    const user = userEvent.setup({ applyAccept: false });
+    const authUser = {
+      id: 99,
+      name: 'Bruna Alves',
+      email: 'bruna@rendeprato.com.br',
+      role: 'USER' as const,
+      defaultWeeklyBudgetBrl: null,
+      defaultGoal: null,
+      defaultDailyProteinTargetGrams: null,
+      defaultExcludedTags: [],
+      createdAt: '2026-12-01T12:00:00Z',
+    };
+    saveAuthSession(
+      toAuthSession({
+        tokenType: 'Bearer',
+        accessToken: 'jwt-bruna',
+        refreshToken: 'refresh-bruna',
+        expiresInSeconds: 900,
+        user: authUser,
+      })
+    );
+
+    let failFoodsCatalog = true;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url.includes('/api/v1/foods')) {
+        if (failFoodsCatalog) {
+          throw new TypeError('Offline');
+        }
+        return new Response(JSON.stringify(MOCK_FOODS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me') && method === 'GET') {
+        return new Response(JSON.stringify(authUser), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (
+        (url.endsWith('/api/v1/users/me/pantry') || url.endsWith('/api/v1/users/me/food-prices')) &&
+        method === 'GET'
+      ) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/flyer/extract') && method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            modelName: 'gemini-3.8-flash',
+            items: [
+              {
+                extractedProduct: 'Peito de Frango Sadia 1kg',
+                extractedPriceBrl: 18.9,
+                extractedUnit: '1 kg',
+                suggestedFoodId: 1,
+                suggestedFoodName: 'Peito de frango sem pele',
+                catalogUnitLabel: '1 kg',
+                confidence: 'HIGH',
+              },
+              {
+                extractedProduct: 'Filé de Peito Seara 1kg',
+                extractedPriceBrl: 16.49,
+                extractedUnit: '1 kg',
+                suggestedFoodId: 1,
+                suggestedFoodName: 'Peito de frango sem pele',
+                catalogUnitLabel: '1 kg',
+                confidence: 'MEDIUM',
+              },
+              {
+                extractedProduct: 'Arroz Camil 1kg',
+                extractedPriceBrl: 4.99,
+                extractedUnit: '1 kg',
+                suggestedFoodId: null,
+                suggestedFoodName: null,
+                catalogUnitLabel: null,
+                confidence: 'NONE',
+              },
+            ],
+            suggestedCustomPricesBrl: { '1': 16.49 },
+            suggestedPromotionalFoodIds: [1],
+            notes: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      throw new Error(`Unexpected call: ${method} ${url}`);
+    });
+
+    renderApp();
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Minha conta: Bruna/i })).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /Ler encarte de ofertas/i }));
+    const drawer = await screen.findByRole('dialog', { name: /Leitor de Encarte/i });
+    await user.upload(
+      within(drawer).getByLabelText(/Escolher imagem da galeria/i),
+      new File([new Uint8Array([0xff, 0xd8, 0xff])], 'encarte.jpg', { type: 'image/jpeg' })
+    );
+
+    const review = await within(drawer).findByRole('region', { name: /Revisar Ofertas de Encarte/i });
+    expect(within(review).getByText('Alta')).toBeInTheDocument();
+    expect(within(review).getByText('Média')).toBeInTheDocument();
+    expect(within(review).getByText('Sem vínculo')).toBeInTheDocument();
+
+    const sadiaCheckbox = within(review).getByRole('checkbox', {
+      name: /Incluir Peito de Frango Sadia 1kg/i,
+    });
+    const arrozCheckbox = within(review).getByRole('checkbox', { name: /Incluir Arroz Camil 1kg/i });
+    expect(sadiaCheckbox).toBeChecked();
+    expect(arrozCheckbox).not.toBeChecked();
+
+    // Duas linhas do mesmo alimento consolidam pelo menor preço
+    expect(within(review).getByText(/1 alimento em promoção/i)).toBeInTheDocument();
+    expect(within(review).getByText(/menor preço: R\$\s*16,49/i)).toBeInTheDocument();
+
+    // Vincula manualmente a linha NONE após recuperar catálogo offline -> marca automaticamente
+    expect(
+      await within(review).findByText(/carregar os alimentos do catálogo/i)
+    ).toBeInTheDocument();
+    failFoodsCatalog = false;
+    await user.click(
+      within(review).getByRole('button', { name: /Tentar conectar novamente/i })
+    );
+    await waitFor(() => {
+      expect(
+        within(review).queryByText(/carregar os alimentos do catálogo/i)
+      ).not.toBeInTheDocument();
+    });
+
+    await user.selectOptions(
+      within(review).getByLabelText(/Alimento do catálogo para Arroz Camil 1kg/i),
+      '11'
+    );
+    expect(arrozCheckbox).toBeChecked();
+    expect(within(review).getByText(/2 alimentos em promoção/i)).toBeInTheDocument();
+
+    // Preço fora do limite bloqueia a aplicação
+    const sadiaPrice = within(review).getByLabelText(/Preço da oferta de Peito de Frango Sadia 1kg/i);
+    await user.clear(sadiaPrice);
+    await user.type(sadiaPrice, '5000,01');
+    expect(
+      within(review).getByText(/Revise as linhas destacadas: vincule um alimento e informe um preço entre R\$ 0,01 e R\$ 5\.000,00/i)
+    ).toBeInTheDocument();
+    expect(within(review).getByRole('button', { name: /Simular com estas promoções/i })).toBeDisabled();
+
+    await user.clear(sadiaPrice);
+    await user.type(sadiaPrice, '15,90');
+    expect(within(review).getByText(/menor preço: R\$\s*15,90/i)).toBeInTheDocument();
+    expect(within(review).getByRole('button', { name: /Simular com estas promoções/i })).toBeEnabled();
+  });
+
+  it('simulates with promotionalFoodIds and isolated flyerOffers without polluting BACK-004, badges Market items, clears back to saved prices, and supports opt-in save + logout reset', async () => {
+    const user = userEvent.setup({ applyAccept: false });
+    const authUser = {
+      id: 100,
+      name: 'Tatiana Dias',
+      email: 'tatiana@rendeprato.com.br',
+      role: 'USER' as const,
+      defaultWeeklyBudgetBrl: null,
+      defaultGoal: null,
+      defaultDailyProteinTargetGrams: null,
+      defaultExcludedTags: [],
+      createdAt: '2026-12-01T12:00:00Z',
+    };
+    saveAuthSession(
+      toAuthSession({
+        tokenType: 'Bearer',
+        accessToken: 'jwt-tatiana',
+        refreshToken: 'refresh-tatiana',
+        expiresInSeconds: 900,
+        user: authUser,
+      })
+    );
+
+    const simulatePayloads: Array<Record<string, unknown>> = [];
+    const foodPricePutPayloads: Array<Record<string, unknown>> = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (url.includes('/api/v1/foods')) {
+        return new Response(JSON.stringify(MOCK_FOODS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me') && method === 'GET') {
+        return new Response(JSON.stringify(authUser), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/pantry') && method === 'GET') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/food-prices') && method === 'GET') {
+        return new Response(
+          JSON.stringify([
+            {
+              foodId: 1,
+              foodName: 'Peito de frango sem pele',
+              unitLabel: '1 kg',
+              defaultPriceBrl: 21.9,
+              customPriceBrl: 20.5,
+              updatedAt: '2026-12-01T12:00:00Z',
+            },
+            {
+              foodId: 8,
+              foodName: 'Proteína de soja texturizada',
+              unitLabel: 'pacote 400g',
+              defaultPriceBrl: 7.9,
+              customPriceBrl: 7.1,
+              updatedAt: '2026-12-01T12:00:00Z',
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/users/me/food-prices') && method === 'PUT') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          items: Array<{ foodId: number; priceBrl: number }>;
+        };
+        foodPricePutPayloads.push(body);
+        return new Response(
+          JSON.stringify(
+            body.items.map((item) => ({
+              foodId: item.foodId,
+              foodName: item.foodId === 1 ? 'Peito de frango sem pele' : 'Alimento',
+              unitLabel: '1 kg',
+              defaultPriceBrl: 21.9,
+              customPriceBrl: item.priceBrl,
+              updatedAt: '2026-12-01T12:05:00Z',
+            }))
+          ),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/auth/logout') && method === 'POST') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith('/api/v1/flyer/extract') && method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            modelName: 'gemini-3.8-flash',
+            items: [
+              {
+                extractedProduct: 'Peito de Frango 1kg',
+                extractedPriceBrl: 15.9,
+                extractedUnit: '1 kg',
+                suggestedFoodId: 1,
+                suggestedFoodName: 'Peito de frango sem pele',
+                catalogUnitLabel: '1 kg',
+                confidence: 'HIGH',
+              },
+              {
+                extractedProduct: 'Arroz Camil 1kg',
+                extractedPriceBrl: 4.99,
+                extractedUnit: '1 kg',
+                suggestedFoodId: null,
+                suggestedFoodName: null,
+                catalogUnitLabel: null,
+                confidence: 'NONE',
+              },
+            ],
+            suggestedCustomPricesBrl: { '1': 15.9 },
+            suggestedPromotionalFoodIds: [1],
+            notes: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/planner/simulate') && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        simulatePayloads.push(body);
+        return new Response(JSON.stringify(MOCK_SIMULATION), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      throw new Error(`Unexpected call: ${method} ${url}`);
+    });
+
+    renderApp();
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Minha conta: Tatiana/i })).toBeInTheDocument();
+    });
+
+    // Aguarda hidratação de Meus Preços do Bairro (20,50 e 7,10)
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Restaurar preços padrão/i })).toBeInTheDocument();
+    });
+
+    // Abre Leitor de Encarte, envia foto, vincula Arroz e simula SEM marcar "Salvar nos Meus Preços"
+    await user.click(screen.getByRole('button', { name: /Ler encarte de ofertas/i }));
+    const drawer = await screen.findByRole('dialog', { name: /Leitor de Encarte/i });
+    await user.upload(
+      within(drawer).getByLabelText(/Escolher imagem da galeria/i),
+      new File([new Uint8Array([0xff, 0xd8, 0xff])], 'ofertas.jpg', { type: 'image/jpeg' })
+    );
+
+    const review = await within(drawer).findByRole('region', { name: /Revisar Ofertas de Encarte/i });
+    await user.selectOptions(
+      within(review).getByLabelText(/Alimento do catálogo para Arroz Camil 1kg/i),
+      '11'
+    );
+    expect(
+      within(review).getByRole('checkbox', { name: /Salvar também nos Meus Preços do Bairro/i })
+    ).not.toBeChecked();
+
+    await user.click(within(review).getByRole('button', { name: /Simular com estas promoções/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /Leitor de Encarte/i })).not.toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: 'Modo Mercado' })).toBeInTheDocument();
+    });
+
+    expect(simulatePayloads[0]).toMatchObject({
+      promotionalFoodIds: [1, 11],
+      customPricesBrl: { '1': 15.9, '8': 7.1, '11': 4.99 },
+    });
+    expect(foodPricePutPayloads).toHaveLength(0);
+
+    // Itens contemplados recebem selo "Oferta de Encarte" e resumo no Modo Mercado
+    expect(screen.getAllByText('Oferta de Encarte')).toHaveLength(2);
+    expect(screen.getByText(/2 Ofertas de Encarte ativas/i)).toBeInTheDocument();
+
+    // Meus Preços do Bairro da conta continuam intactos (20,50, não 15,90)
+    await user.click(screen.getByRole('button', { name: /Histórico & Preços/i }));
+    const pricesDrawer = await screen.findByRole('dialog', { name: /Histórico & Meus Preços/i });
+    await user.click(within(pricesDrawer).getByRole('button', { name: /Meus Preços do Bairro/i }));
+    expect(await within(pricesDrawer).findByText(/R\$\s*20,50/)).toBeInTheDocument();
+    expect(within(pricesDrawer).queryByText('Arroz branco tipo 1 cru')).not.toBeInTheDocument();
+    await user.keyboard('{Escape}');
+
+    // Limpa ofertas de encarte -> selos somem e recálculo volta aos preços salvos sem promotionalFoodIds
+    await user.click(screen.getByRole('button', { name: /Limpar Ofertas de Encarte/i }));
+    expect(screen.queryByText('Oferta de Encarte')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Recalcular cesta com novos preços/i }));
+    await waitFor(() => {
+      expect(simulatePayloads).toHaveLength(2);
+    });
+    expect(simulatePayloads[1].promotionalFoodIds).toBeUndefined();
+    expect(simulatePayloads[1].customPricesBrl).toEqual({ '1': 20.5, '8': 7.1 });
+
+    // Agora marca opt-in "Salvar também nos Meus Preços do Bairro" -> envia PUT BACK-004 + simula
+    await user.click(screen.getAllByRole('button', { name: /Simular/i })[0]);
+    await user.click(screen.getByRole('button', { name: /Ler encarte de ofertas/i }));
+    const drawer2 = await screen.findByRole('dialog', { name: /Leitor de Encarte/i });
+    await user.upload(
+      within(drawer2).getByLabelText(/Escolher imagem da galeria/i),
+      new File([new Uint8Array([0xff, 0xd8, 0xff])], 'ofertas-2.jpg', { type: 'image/jpeg' })
+    );
+    const review2 = await within(drawer2).findByRole('region', {
+      name: /Revisar Ofertas de Encarte/i,
+    });
+    await user.click(
+      within(review2).getByRole('checkbox', { name: /Salvar também nos Meus Preços do Bairro/i })
+    );
+    await user.click(within(review2).getByRole('button', { name: /Simular com estas promoções/i }));
+
+    await waitFor(() => {
+      expect(foodPricePutPayloads).toHaveLength(1);
+      expect(simulatePayloads).toHaveLength(3);
+    });
+    expect(foodPricePutPayloads[0]).toEqual({
+      items: [{ foodId: 1, priceBrl: 15.9 }],
+    });
+    expect(simulatePayloads[2]).toMatchObject({
+      promotionalFoodIds: [1],
+      customPricesBrl: { '1': 15.9, '8': 7.1 },
+    });
+
+    // Sair limpa ofertas de encarte e preços da sessão
+    await user.click(screen.getByRole('button', { name: /Minha conta: Tatiana/i }));
+    const accountDialog = await screen.findByRole('dialog');
+    await user.click(within(accountDialog).getByRole('button', { name: /Sair/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: /Limpar Ofertas de Encarte/i })).not.toBeInTheDocument();
+      expect(screen.queryByText('Oferta de Encarte')).not.toBeInTheDocument();
+    });
+  });
+
+  it('keeps FlyerScannerDrawer open across 413, 422, and network errors with retry recovery, and resets state on 401 expiry', async () => {
+    const user = userEvent.setup();
+    const carlosUser = {
+      id: 201,
+      name: 'Carlos Silva',
+      email: 'carlos@rendeprato.com.br',
+      role: 'USER' as const,
+      defaultWeeklyBudgetBrl: null,
+      defaultGoal: null,
+      defaultDailyProteinTargetGrams: null,
+      defaultExcludedTags: [],
+      createdAt: '2026-12-01T12:00:00Z',
+    };
+    const beatrizUser = {
+      ...carlosUser,
+      id: 202,
+      name: 'Beatriz Costa',
+      email: 'beatriz@rendeprato.com.br',
+    };
+
+    saveAuthSession(
+      toAuthSession({
+        tokenType: 'Bearer',
+        accessToken: 'jwt-carlos',
+        refreshToken: 'refresh-carlos',
+        expiresInSeconds: 900,
+        user: carlosUser,
+      })
+    );
+
+    let extractCalls = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      const headers = new Headers(init?.headers);
+      const authHeader = headers.get('Authorization');
+      const currentUser = authHeader === 'Bearer jwt-beatriz' ? beatrizUser : carlosUser;
+
+      if (url.includes('/api/v1/foods')) {
+        return new Response(JSON.stringify(MOCK_FOODS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me') && method === 'GET') {
+        return new Response(JSON.stringify(currentUser), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/pantry') && method === 'GET') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/food-prices') && method === 'GET') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/auth/refresh') && method === 'POST') {
+        return new Response(
+          JSON.stringify({ title: 'Sessão expirada', status: 401, detail: 'Faça login novamente.' }),
+          { status: 401, headers: { 'Content-Type': 'application/problem+json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/auth/login') && method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            tokenType: 'Bearer',
+            accessToken: 'jwt-beatriz',
+            refreshToken: 'refresh-beatriz',
+            expiresInSeconds: 900,
+            user: beatrizUser,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/flyer/extract') && method === 'POST') {
+        extractCalls += 1;
+        if (extractCalls === 1) {
+          return new Response(
+            JSON.stringify({
+              title: 'Arquivo grande',
+              status: 413,
+              detail: 'Imagem acima do limite de 5 MB.',
+            }),
+            { status: 413, headers: { 'Content-Type': 'application/problem+json' } }
+          );
+        }
+        if (extractCalls === 2) {
+          return new Response(
+            JSON.stringify({
+              title: 'Leitura indisponível',
+              status: 422,
+              detail: 'Nenhum preço legível encontrado no encarte.',
+            }),
+            { status: 422, headers: { 'Content-Type': 'application/problem+json' } }
+          );
+        }
+        if (extractCalls === 3) {
+          throw new TypeError('Failed to fetch');
+        }
+        if (extractCalls === 4) {
+          return new Response(
+            JSON.stringify({
+              modelName: 'gemini-3.8-flash',
+              items: [
+                {
+                  extractedProduct: 'Peito de Frango Sadia 1kg',
+                  extractedPriceBrl: 16.9,
+                  extractedUnit: '1 kg',
+                  suggestedFoodId: 1,
+                  suggestedFoodName: 'Peito de frango sem pele',
+                  catalogUnitLabel: '1 kg',
+                  confidence: 'HIGH',
+                },
+              ],
+              suggestedCustomPricesBrl: { 1: 16.9 },
+              suggestedPromotionalFoodIds: [1],
+              notes: [],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify({ title: 'Não autorizado', status: 401, detail: 'Token expirado.' }),
+          { status: 401, headers: { 'Content-Type': 'application/problem+json' } }
+        );
+      }
+
+      throw new Error(`Unexpected call: ${method} ${url}`);
+    });
+
+    renderApp();
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Minha conta: Carlos/i })).toBeInTheDocument();
+    });
+
+    const openFlyerBtn = screen
+      .getAllByRole('button')
+      .find(
+        (button) =>
+          /encarte/i.test(button.textContent ?? '') && !/limpar/i.test(button.textContent ?? '')
+      );
+    expect(openFlyerBtn).toBeDefined();
+    await user.click(openFlyerBtn!);
+
+    const drawer = await screen.findByRole('dialog');
+    expect(within(drawer).getByText(/Leitor de Encarte/i)).toBeInTheDocument();
+
+    const getGalleryInput = (container: HTMLElement): HTMLInputElement => {
+      const inputs = Array.from(container.querySelectorAll<HTMLInputElement>('input[type="file"]'));
+      const gallery = inputs.find((input) => !input.hasAttribute('capture')) ?? inputs[0];
+      expect(gallery).toBeDefined();
+      return gallery;
+    };
+
+    const retryOrUpload = async (fileName: string) => {
+      const retryButton = within(drawer).queryByRole('button', { name: /Tentar novamente/i });
+      if (retryButton) {
+        await user.click(retryButton);
+        return;
+      }
+      await user.upload(
+        getGalleryInput(drawer),
+        new File([new Uint8Array([0xff, 0xd8, 0xff])], fileName, { type: 'image/jpeg' })
+      );
+    };
+
+    // Tentativa 1 -> 413 mantém drawer aberto
+    await user.upload(
+      getGalleryInput(drawer),
+      new File([new Uint8Array([0xff, 0xd8, 0xff])], 'encarte-1.jpg', { type: 'image/jpeg' })
+    );
+    expect(await within(drawer).findByText(/Imagem acima do limite de 5 MB\./i)).toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+    // Tentativa 2 -> 422 mantém drawer aberto
+    await retryOrUpload('encarte-2.jpg');
+    expect(
+      await within(drawer).findByText(/Nenhum preço legível encontrado no encarte\./i)
+    ).toBeInTheDocument();
+
+    // Tentativa 3 -> falha de rede mantém drawer aberto
+    await retryOrUpload('encarte-3.jpg');
+    await waitFor(() => {
+      expect(extractCalls).toBe(3);
+      expect(within(drawer).getByRole('alert')).toBeInTheDocument();
+    });
+
+    // Tentativa 4 -> recuperação com 200 e tabela de revisão
+    await retryOrUpload('encarte-4.jpg');
+    expect(await within(drawer).findByText(/Peito de Frango Sadia 1kg/i)).toBeInTheDocument();
+
+    // Tentativa 5 -> 401 com falha de refresh expira sessão, limpa estado prévio e pede novo login
+    await user.upload(
+      getGalleryInput(drawer),
+      new File([new Uint8Array([0xff, 0xd8, 0xff])], 'encarte-5.jpg', { type: 'image/jpeg' })
+    );
+    await waitFor(() => {
+      expect(within(drawer).queryByText(/Peito de Frango Sadia 1kg/i)).not.toBeInTheDocument();
+      expect(within(drawer).getByRole('button', { name: /Entrar/i })).toBeInTheDocument();
+    });
+
+    await user.click(within(drawer).getByRole('button', { name: /Entrar/i }));
+    const dialogs = await screen.findAllByRole('dialog');
+    const authDialog = dialogs[dialogs.length - 1];
+    await user.type(within(authDialog).getByLabelText(/E-mail/i), 'beatriz@rendeprato.com.br');
+    await user.type(within(authDialog).getByLabelText(/Senha/i), 'SenhaBeatriz123');
+    await user.click(within(authDialog).getByRole('button', { name: /Entrar na conta/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Minha conta: Beatriz/i })).toBeInTheDocument();
+    });
+    const resumedDrawer = await screen.findByRole('dialog');
+    expect(within(resumedDrawer).getByText(/Leitor de Encarte/i)).toBeInTheDocument();
+    expect(within(resumedDrawer).queryByText(/Peito de Frango Sadia 1kg/i)).not.toBeInTheDocument();
+    expect(within(resumedDrawer).queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('keeps customPricesBrl empty on flyer-only simulations in Market Mode without SavePricesButton and persists flyerOffers across reload', async () => {
+    const user = userEvent.setup();
+    const authUser = {
+      id: 205,
+      name: 'Marcos Prado',
+      email: 'marcos@rendeprato.com.br',
+      role: 'USER' as const,
+      defaultWeeklyBudgetBrl: null,
+      defaultGoal: null,
+      defaultDailyProteinTargetGrams: null,
+      defaultExcludedTags: [],
+      createdAt: '2026-12-01T12:00:00Z',
+    };
+
+    saveAuthSession(
+      toAuthSession({
+        tokenType: 'Bearer',
+        accessToken: 'jwt-marcos',
+        refreshToken: 'refresh-marcos',
+        expiresInSeconds: 900,
+        user: authUser,
+      })
+    );
+
+    const simulationResponse: PlanSimulationResponse = {
+      ...MOCK_SIMULATION,
+      estimatedTotalBrl: 42.98,
+      remainingBudgetBrl: 87.02,
+      shoppingList: [
+        {
+          ...MOCK_SIMULATION.shoppingList[0],
+          unitPriceBrl: 16.5,
+          totalPriceBrl: 33,
+        },
+        {
+          ...MOCK_SIMULATION.shoppingList[1],
+          unitPriceBrl: 4.99,
+          totalPriceBrl: 9.98,
+        },
+      ],
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (url.includes('/api/v1/foods')) {
+        return new Response(JSON.stringify(MOCK_FOODS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me') && method === 'GET') {
+        return new Response(JSON.stringify(authUser), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/pantry') && method === 'GET') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/food-prices') && method === 'GET') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/flyer/extract') && method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            modelName: 'gemini-3.8-flash',
+            items: [
+              {
+                extractedProduct: 'Peito de Frango 1kg',
+                extractedPriceBrl: 16.5,
+                extractedUnit: '1 kg',
+                suggestedFoodId: 1,
+                suggestedFoodName: 'Peito de frango sem pele',
+                catalogUnitLabel: '1 kg',
+                confidence: 'HIGH',
+              },
+              {
+                extractedProduct: 'Arroz Branco 1kg',
+                extractedPriceBrl: 4.99,
+                extractedUnit: 'pacote 1 kg',
+                suggestedFoodId: 11,
+                suggestedFoodName: 'Arroz branco tipo 1 cru',
+                catalogUnitLabel: 'pacote 1 kg',
+                confidence: 'HIGH',
+              },
+            ],
+            suggestedCustomPricesBrl: { 1: 16.5, 11: 4.99 },
+            suggestedPromotionalFoodIds: [1, 11],
+            notes: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/planner/simulate') && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        expect(body.promotionalFoodIds).toEqual([1, 11]);
+        expect(body.customPricesBrl).toEqual({ '1': 16.5, '11': 4.99 });
+        return new Response(JSON.stringify(simulationResponse), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      throw new Error(`Unexpected call: ${method} ${url}`);
+    });
+
+    const firstRender = renderApp();
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Minha conta: Marcos/i })).toBeInTheDocument();
+    });
+
+    const openFlyerBtn = screen
+      .getAllByRole('button')
+      .find(
+        (button) =>
+          /encarte/i.test(button.textContent ?? '') && !/limpar/i.test(button.textContent ?? '')
+      );
+    expect(openFlyerBtn).toBeDefined();
+    await user.click(openFlyerBtn!);
+
+    const drawer = await screen.findByRole('dialog');
+    const fileInput =
+      Array.from(drawer.querySelectorAll<HTMLInputElement>('input[type="file"]')).find(
+        (input) => !input.hasAttribute('capture')
+      ) ?? drawer.querySelector<HTMLInputElement>('input[type="file"]');
+    expect(fileInput).toBeTruthy();
+
+    await user.upload(
+      fileInput!,
+      new File([new Uint8Array([0xff, 0xd8, 0xff])], 'ofertas-marcos.jpg', { type: 'image/jpeg' })
+    );
+
+    expect(await within(drawer).findByText(/Peito de Frango 1kg/i)).toBeInTheDocument();
+    const optInCheckbox = within(drawer).getByRole('checkbox', {
+      name: /Salvar também nos Meus Preços do Bairro/i,
+    });
+    expect(optInCheckbox).not.toBeChecked();
+
+    await user.click(within(drawer).getByRole('button', { name: /Simular/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Resumo da sua semana')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getAllByRole('button', { name: /Mercado/i })[0]);
+    expect(screen.getAllByText('Oferta de Encarte')).toHaveLength(2);
+    expect(screen.getByText(/2 Ofertas de Encarte ativas/i)).toBeInTheDocument();
+    expect(screen.queryByText(/0 preços personalizados/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Salvar preços na conta/i })).not.toBeInTheDocument();
+
+    // Recarregamento da página preserva flyerOffers e selos sem perder estado da sessão
+    firstRender.unmount();
+    renderApp();
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Minha conta: Marcos/i })).toBeInTheDocument();
+    });
+    await user.click(screen.getAllByRole('button', { name: /Mercado/i })[0]);
+    expect(await screen.findAllByText('Oferta de Encarte')).toHaveLength(2);
+    expect(screen.getByText(/2 Ofertas de Encarte ativas/i)).toBeInTheDocument();
+    expect(screen.queryByText(/0 preços personalizados/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Salvar preços na conta/i })).not.toBeInTheDocument();
   });
 });

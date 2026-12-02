@@ -118,6 +118,7 @@ export interface PlanSimulationRequest {
   excludedTags?: string[];
   customPricesBrl?: Record<number, number>;
   pantryItems?: PantryItemRequest[];
+  promotionalFoodIds?: number[];
 }
 
 export interface ShoppingBasketItemResponse {
@@ -245,4 +246,129 @@ export interface WeeklyMealPlanResponse {
   educationalNote: string;
   days: MealDayPlan[];
   prepBatches: PrepBatchPlan[];
+}
+
+export interface UserFoodPriceItemRequest {
+  foodId: number;
+  priceBrl: number;
+}
+
+export interface UpsertUserFoodPricesRequest {
+  items: UserFoodPriceItemRequest[];
+}
+
+export interface UserFoodPriceResponse {
+  foodId: number;
+  foodName: string;
+  unitLabel: string;
+  defaultPriceBrl: number;
+  customPriceBrl: number;
+  updatedAt: string;
+}
+
+export type WeeklyPlanStatus = 'ACTIVE' | 'COMPLETED';
+
+export interface CreatePlanItemRequest {
+  foodId: number;
+  quantity: number;
+  unitPriceBrl?: number | null;
+}
+
+export interface CreateWeeklyPlanRequest {
+  title?: string | null;
+  goal: GoalType;
+  weeklyBudgetBrl: number;
+  targetDailyProteinGrams?: number | null;
+  excludedTags?: string[];
+  items: CreatePlanItemRequest[];
+  pantryItems?: PantryItemRequest[];
+}
+
+export interface WeeklyPlanSummaryResponse {
+  id: number;
+  title: string;
+  status: WeeklyPlanStatus;
+  goal: GoalType;
+  weeklyBudgetBrl: number;
+  estimatedTotalBrl: number;
+  checkedItemsTotalBrl: number;
+  remainingBudgetBrl: number;
+  overBudget: boolean;
+  totalItemsCount: number;
+  checkedItemsCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WeeklyPlanItemResponse {
+  id: number;
+  foodId: number;
+  name: string;
+  category: FoodCategory;
+  marketSection: string;
+  quantity: number;
+  unitLabel: string;
+  unitPriceBrl: number;
+  totalPriceBrl: number;
+  totalProteinGrams: number;
+  totalCalories: number;
+  checked: boolean;
+}
+
+export interface WeeklyPlanDetailResponse {
+  id: number;
+  title: string;
+  status: WeeklyPlanStatus;
+  goal: GoalType;
+  weeklyBudgetBrl: number;
+  estimatedTotalBrl: number;
+  checkedItemsTotalBrl: number;
+  remainingBudgetBrl: number;
+  overBudget: boolean;
+  totalItemsCount: number;
+  checkedItemsCount: number;
+  targetDailyProteinGrams: number;
+  estimatedDailyProteinGrams: number;
+  estimatedDailyCalories: number;
+  excludedTags: string[];
+  items: WeeklyPlanItemResponse[];
+  pantryItemsUsed: PantryItemUsedResponse[];
+  notes: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpdatePlanItemMarketRequest {
+  checked?: boolean | null;
+  unitPriceBrl?: number | null;
+  quantity?: number | null;
+  saveAsCustomPrice?: boolean | null;
+}
+
+export interface UpdateWeeklyPlanStatusRequest {
+  status: WeeklyPlanStatus;
+}
+
+export interface DuplicateWeeklyPlanRequest {
+  title?: string | null;
+}
+
+export type FlyerMatchConfidence = 'HIGH' | 'MEDIUM' | 'LOW' | 'NONE';
+
+export interface FlyerExtractedItemResponse {
+  extractedProduct: string;
+  extractedPriceBrl: number;
+  extractedUnit: string;
+  suggestedFoodId: number | null;
+  suggestedFoodName: string | null;
+  catalogUnitLabel: string | null;
+  confidence: FlyerMatchConfidence;
+}
+
+export interface FlyerExtractionResponse {
+  modelName: string;
+  items: FlyerExtractedItemResponse[];
+  suggestedCustomPricesBrl: Record<number, number>;
+  suggestedPromotionalFoodIds: number[];
+  notes: string[];
 }

@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle,
   BookOpen,
   Calculator,
   Check,
   Download,
+  History,
   LogIn,
   ShoppingBasket,
   ShoppingCart,
@@ -17,6 +18,11 @@ import { ApiErrorAlert } from './components/ApiFeedback';
 import { AuthModal } from './components/AuthModal';
 import { BasketSummary } from './components/BasketSummary';
 import { CatalogSection } from './components/CatalogSection';
+import { FlyerScannerDrawer } from './components/FlyerScannerDrawer';
+import {
+  HistoryPricesDrawer,
+  type HistoryPricesDrawerTab,
+} from './components/HistoryPricesDrawer';
 import { InstallAppBanner } from './components/InstallAppBanner';
 import { MarketModeList } from './components/MarketModeList';
 import { MealPlanView } from './components/MealPlanView';
@@ -31,7 +37,9 @@ import { mergePantryUpsert, removePantryById } from './lib/pantry';
 import type { PantryItemEntry } from './lib/storage';
 import { useAuthSession } from './lib/useAuthSession';
 import { useBasketSession } from './lib/useBasketSession';
+import { useFoodPricesSync } from './lib/useFoodPricesSync';
 import { usePantrySync } from './lib/usePantrySync';
+import { useWeeklyPlans } from './lib/useWeeklyPlans';
 import { usePwaInstall } from './lib/usePwaInstall';
 import {
   profileFromUserResponse,
@@ -64,8 +72,24 @@ export function App() {
   const [authModalTab, setAuthModalTab] = useState<'login' | 'register'>('login');
   const [authContextMessage, setAuthContextMessage] = useState<string | null>(null);
   const [pantryDrawerOpen, setPantryDrawerOpen] = useState(false);
+  const [historyDrawerOpen, setHistoryDrawerOpen] = useState(false);
+  const [historyDrawerTab, setHistoryDrawerTab] =
+    useState<HistoryPricesDrawerTab>('history');
   const [drawerFormWarning, setDrawerFormWarning] = useState<string | null>(null);
-  const [readyPantryUserId, setReadyPantryUserId] = useState<number | null>(null);
+  const [readyAccountSyncUserId, setReadyAccountSyncUserId] = useState<number | null>(null);
+  const lastAuthenticatedUserIdRef = useRef<number | null>(null);
+  const closeHistoryDrawer = useCallback(() => {
+    setHistoryDrawerOpen(false);
+  }, []);
+  const [flyerDrawerOpen, setFlyerDrawerOpen] = useState(false);
+  const [resumeFlyerAfterAuth, setResumeFlyerAfterAuth] = useState(false);
+  const [flyerDrawerWarning, setFlyerDrawerWarning] = useState<string | null>(null);
+  const [flyerSimulationActive, setFlyerSimulationActive] = useState(false);
+  const closeFlyerDrawer = useCallback(() => {
+    setFlyerDrawerWarning(null);
+    setFlyerSimulationActive(false);
+    setFlyerDrawerOpen(false);
+  }, []);
 
   const [visitorBypassedGate, setVisitorBypassedGate] = useState(false);
   const [pendingVisitorRequest, setPendingVisitorRequest] =
@@ -74,28 +98,84 @@ export function App() {
   const { installMode, triggerInstall, dismissInstallPrompt } = usePwaInstall();
 
   const pantrySync = usePantrySync({
-    userId: readyPantryUserId,
+    userId: readyAccountSyncUserId,
     pantryItems: session.pantryItems,
     replacePantryItems: session.replacePantryItems,
   });
+
+  const foodPricesSync = useFoodPricesSync({
+    userId: readyAccountSyncUserId,
+    customPricesBrl: session.customPricesBrl,
+    replaceCustomPrices: session.replaceCustomPrices,
+  });
+
+  const weeklyPlans = useWeeklyPlans({
+    isAuthenticated: auth.isAuthenticated,
+    activeBasket: session.activeBasket,
+    activePlan: session.activePlan,
+    excludedTags: session.excludedTags,
+    customPricesBrl: session.customPricesBrl,
+    checkedFoodIds: session.checkedFoodIds,
+    linkActivePlan: session.linkActivePlan,
+    loadSavedPlanIntoSession: session.loadSavedPlanIntoSession,
+    replaceCheckedFoodIds: session.replaceCheckedFoodIds,
+    clearCheckedLocal: session.clearChecked,
+    onOpenedInMarket: () => {
+      setHistoryDrawerOpen(false);
+      setMarketViewMode('shopping');
+      setActiveTab('market');
+    },
+  });
+
+  function openHistoryDrawer(tab: HistoryPricesDrawerTab = 'history') {
+    setHistoryDrawerTab(tab);
+    setHistoryDrawerOpen(true);
+    if (tab === 'history' && auth.isAuthenticated) {
+      void weeklyPlans.loadHistory();
+    }
+  }
 
   const syncedUserIdRef = useRef<number | null>(null);
   const defaultProfileRef = useRef(session.defaultProfile);
   defaultProfileRef.current = session.defaultProfile;
   const applySyncedDefaultProfileRef = useRef(session.applySyncedDefaultProfile);
   applySyncedDefaultProfileRef.current = session.applySyncedDefaultProfile;
+  const resetAccountSessionState = useCallback(() => {
+    session.clearPantryItems();
+    session.clearCustomPrices();
+    session.clearFlyerOffers();
+    session.linkActivePlan(null);
+    weeklyPlans.resetHistoryState();
+  }, [
+    session.clearPantryItems,
+    session.clearCustomPrices,
+    session.clearFlyerOffers,
+    session.linkActivePlan,
+    weeklyPlans.resetHistoryState,
+  ]);
+  const resetAccountSessionRef = useRef(resetAccountSessionState);
+  resetAccountSessionRef.current = resetAccountSessionState;
 
   useEffect(() => {
     const userId = auth.user?.id ?? null;
     if (userId === null) {
       syncedUserIdRef.current = null;
-      setReadyPantryUserId(null);
+      setReadyAccountSyncUserId(null);
       return;
     }
     if (syncedUserIdRef.current === userId) {
       return;
     }
     syncedUserIdRef.current = userId;
+
+    // Se a sessão anterior expirou sem logout explícito e outro usuário entrou, limpa resíduos locais antes de hidratar.
+    if (
+      lastAuthenticatedUserIdRef.current !== null &&
+      lastAuthenticatedUserIdRef.current !== userId
+    ) {
+      resetAccountSessionRef.current();
+    }
+    lastAuthenticatedUserIdRef.current = userId;
 
     let cancelled = false;
     void (async () => {
@@ -124,7 +204,7 @@ export function App() {
       }
 
       if (!cancelled && !authRejected) {
-        setReadyPantryUserId(userId);
+        setReadyAccountSyncUserId(userId);
       }
     })();
 
@@ -148,6 +228,28 @@ export function App() {
   function handleClearPantryItems() {
     session.clearPantryItems();
     pantrySync.syncReset();
+  }
+
+  function handleSetCustomPrice(foodId: number, priceBrl: number) {
+    const nextSnapshot = { ...session.customPricesBrl, [foodId]: priceBrl };
+    session.setCustomPrice(foodId, priceBrl);
+    foodPricesSync.syncUpsert(foodId, priceBrl, nextSnapshot);
+  }
+
+  function handleRemoveCustomPrice(foodId: number) {
+    const nextSnapshot = { ...session.customPricesBrl };
+    delete nextSnapshot[foodId];
+    session.removeCustomPrice(foodId);
+    foodPricesSync.syncRemove(foodId, nextSnapshot);
+  }
+
+  function handleSyncCustomPricesNow() {
+    return foodPricesSync.syncNow(session.customPricesBrl);
+  }
+
+  function handleClearAllCustomPrices() {
+    session.clearCustomPrices();
+    foodPricesSync.syncReset();
   }
 
   function openAuthDialog(options?: {
@@ -218,6 +320,10 @@ export function App() {
   async function handleAuthCompleted() {
     setAuthModalOpen(false);
     setAuthContextMessage(null);
+    if (resumeFlyerAfterAuth) {
+      setResumeFlyerAfterAuth(false);
+      setFlyerDrawerOpen(true);
+    }
     if (pendingVisitorRequest) {
       const requestToRun = pendingVisitorRequest;
       setPendingVisitorRequest(null);
@@ -230,13 +336,13 @@ export function App() {
 
   const mealPlanRequest: WeeklyMealPlanRequest | null = session.activeBasket
     ? {
-        goal: session.activeBasket.goal,
-        weeklyBudgetBrl: session.activeBasket.weeklyBudgetBrl,
-        targetDailyProteinGrams: session.activeBasket.targetDailyProteinGrams,
-        excludedTags: session.excludedTags,
-        shoppingList: session.activeBasket.shoppingList,
-        pantryItemsUsed: session.activeBasket.pantryItemsUsed ?? [],
-      }
+      goal: session.activeBasket.goal,
+      weeklyBudgetBrl: session.activeBasket.weeklyBudgetBrl,
+      targetDailyProteinGrams: session.activeBasket.targetDailyProteinGrams,
+      excludedTags: session.excludedTags,
+      shoppingList: session.activeBasket.shoppingList,
+      pantryItemsUsed: session.activeBasket.pantryItemsUsed ?? [],
+    }
     : null;
   const mealPlanSignature = mealPlanRequest
     ? computeMealPlanSignature(mealPlanRequest)
@@ -273,8 +379,8 @@ export function App() {
   const customPricesCount = Object.keys(session.customPricesBrl).length;
   const remainingMarketItemsCount = session.activeBasket
     ? session.activeBasket.shoppingList.filter(
-        (item) => !session.checkedFoodIds.includes(item.foodId)
-      ).length
+      (item) => !session.checkedFoodIds.includes(item.foodId)
+    ).length
     : 0;
 
   const navTabs: NavTabItem[] = [
@@ -291,13 +397,12 @@ export function App() {
       icon: <ShoppingCart className="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" aria-hidden="true" />,
       badge: session.activeBasket ? (
         <span
-          className={`inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-extrabold ${
-            remainingMarketItemsCount === 0
-              ? 'bg-emerald-600 text-white'
-              : activeTab === 'market'
-                ? 'bg-white text-emerald-900 sm:bg-stone-900 sm:text-white'
-                : 'bg-emerald-700 text-white sm:bg-stone-900'
-          }`}
+          className={`inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-extrabold ${remainingMarketItemsCount === 0
+            ? 'bg-emerald-600 text-white'
+            : activeTab === 'market'
+              ? 'bg-white text-emerald-900 sm:bg-stone-900 sm:text-white'
+              : 'bg-emerald-700 text-white sm:bg-stone-900'
+            }`}
         >
           {remainingMarketItemsCount === 0 ? (
             <Check className="h-3 w-3" aria-label="Compra concluída" />
@@ -346,7 +451,7 @@ export function App() {
           </div>
 
           {/* Navegação desktop + atalho de conta e instalação */}
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2">
             {installMode && activeTab !== 'market' && (
               <button
                 type="button"
@@ -377,11 +482,10 @@ export function App() {
                     type="button"
                     aria-current={isActive ? 'page' : undefined}
                     onClick={() => setActiveTab(tab.id)}
-                    className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
-                      isActive
-                        ? 'bg-white text-emerald-800 shadow-xs'
-                        : 'text-stone-600 hover:text-stone-900'
-                    }`}
+                    className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${isActive
+                      ? 'bg-white text-emerald-800 shadow-xs'
+                      : 'text-stone-600 hover:text-stone-900'
+                      }`}
                   >
                     {tab.icon}
                     {tab.desktopLabel}
@@ -390,6 +494,17 @@ export function App() {
                 );
               })}
             </nav>
+
+            <button
+              type="button"
+              onClick={() => openHistoryDrawer('history')}
+              aria-label="Histórico & Preços"
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-bold text-stone-800 transition hover:bg-stone-50"
+            >
+              <History className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+              <span className="sm:hidden">Histórico</span>
+              <span className="hidden sm:inline">Histórico &amp; Preços</span>
+            </button>
 
             {auth.user ? (
               <button
@@ -530,7 +645,7 @@ export function App() {
               onToggleTag={session.toggleTag}
               onClearTags={session.clearTags}
               customPricesBrl={session.customPricesBrl}
-              onClearCustomPrices={session.clearCustomPrices}
+              onClearCustomPrices={handleClearAllCustomPrices}
               defaultProfile={session.defaultProfile}
               onSaveDefaultProfile={handleSaveDefaultProfile}
               onRestoreDefaultProfile={session.restoreDefaultProfile}
@@ -544,6 +659,13 @@ export function App() {
                 })
               }
               pantryItems={session.pantryItems}
+              flyerOffers={session.flyerOffers}
+              onClearFlyerOffers={session.clearFlyerOffers}
+              onOpenFlyerScanner={() => {
+                setFlyerDrawerWarning(null);
+                setFlyerSimulationActive(false);
+                setFlyerDrawerOpen(true);
+              }}
               onOpenPantryDrawer={() => {
                 setDrawerFormWarning(null);
                 setPantryDrawerOpen(true);
@@ -623,6 +745,11 @@ export function App() {
                   appliedSubstitutionsCount={session.appliedSubstitutions.length}
                   accumulatedSavingsBrl={session.accumulatedSavingsBrl}
                   pantryItemsCount={session.pantryItems.length}
+                  activePlan={session.activePlan}
+                  isSavingPlan={weeklyPlans.isSavingPlan}
+                  isUpdatingPlanStatus={weeklyPlans.isUpdatingStatus}
+                  planActionError={weeklyPlans.activePlanError}
+                  onRetrySavePlan={() => void weeklyPlans.retryActivePlanAction()}
                   onOpenPantryDrawer={() => setPantryDrawerOpen(true)}
                   onOpenMealPlan={() =>
                     setMarketViewMode((prev) =>
@@ -630,8 +757,15 @@ export function App() {
                     )
                   }
                   isMealPlanActive={marketViewMode === 'meal-plan'}
+                  onOpenHistoryPanel={() => openHistoryDrawer('history')}
                   onStartNewSimulation={() => setActiveTab('simulator')}
                   isAuthenticated={auth.isAuthenticated}
+                  onSaveWeekToAccount={() => {
+                    void weeklyPlans.saveActiveBasketToAccount();
+                  }}
+                  onTogglePlanStatus={(nextStatus) => {
+                    void weeklyPlans.togglePlanStatus(nextStatus);
+                  }}
                   onRequestAuthToSaveWeek={() =>
                     openAuthDialog({
                       tab: 'register',
@@ -650,11 +784,10 @@ export function App() {
                     type="button"
                     aria-pressed={marketViewMode === 'shopping'}
                     onClick={() => setMarketViewMode('shopping')}
-                    className={`inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition ${
-                      marketViewMode === 'shopping'
-                        ? 'bg-white text-emerald-900 shadow-xs'
-                        : 'text-stone-600 hover:text-stone-900'
-                    }`}
+                    className={`inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition ${marketViewMode === 'shopping'
+                      ? 'bg-white text-emerald-900 shadow-xs'
+                      : 'text-stone-600 hover:text-stone-900'
+                      }`}
                   >
                     <ShoppingCart className="h-3.5 w-3.5" aria-hidden="true" />
                     Lista de Compras
@@ -663,11 +796,10 @@ export function App() {
                     type="button"
                     aria-pressed={marketViewMode === 'meal-plan'}
                     onClick={() => setMarketViewMode('meal-plan')}
-                    className={`inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition ${
-                      marketViewMode === 'meal-plan'
-                        ? 'bg-white text-emerald-900 shadow-xs'
-                        : 'text-stone-600 hover:text-stone-900'
-                    }`}
+                    className={`inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition ${marketViewMode === 'meal-plan'
+                      ? 'bg-white text-emerald-900 shadow-xs'
+                      : 'text-stone-600 hover:text-stone-900'
+                      }`}
                   >
                     <UtensilsCrossed className="h-3.5 w-3.5" aria-hidden="true" />
                     Cardápio &amp; Marmitas
@@ -688,12 +820,16 @@ export function App() {
                   <MarketModeList
                     items={session.activeBasket.shoppingList}
                     checkedFoodIds={session.checkedFoodIds}
-                    onToggleChecked={session.toggleChecked}
-                    onClearChecked={session.clearChecked}
+                    onToggleChecked={(foodId) => {
+                      void weeklyPlans.toggleMarketItemChecked(foodId);
+                    }}
+                    onClearChecked={() => {
+                      void weeklyPlans.clearMarketChecklist();
+                    }}
                     customPricesBrl={session.customPricesBrl}
                     lastSimulatedCustomPrices={session.lastSimulatedCustomPrices}
-                    onSetCustomPrice={session.setCustomPrice}
-                    onRemoveCustomPrice={session.removeCustomPrice}
+                    onSetCustomPrice={handleSetCustomPrice}
+                    onRemoveCustomPrice={handleRemoveCustomPrice}
                     onRecalculate={() =>
                       session.simulateFromCurrentParams({
                         mode: 'recalculate',
@@ -707,7 +843,26 @@ export function App() {
                     onApplySubstitution={session.applySubstitution}
                     onUndoSubstitution={session.undoSubstitution}
                     isAuthenticated={auth.isAuthenticated}
+                    isSyncingPrices={foodPricesSync.isSyncing}
+                    pricesSyncError={foodPricesSync.syncError}
+                    pricesSyncedVisible={foodPricesSync.syncedNoticeVisible}
+                    onSyncPricesNow={handleSyncCustomPricesNow}
+                    onOpenNeighborhoodPrices={() => openHistoryDrawer('prices')}
                     onRequestAuthToSavePrices={openSavePricesAuthDialog}
+                    isCompletedPlan={session.activePlan?.status === 'COMPLETED'}
+                    isUpdatingPlanStatus={weeklyPlans.isUpdatingStatus}
+                    flyerOffers={session.flyerOffers}
+                    onClearFlyerOffers={session.clearFlyerOffers}
+                    onReopenCompletedPlan={() => {
+                      if (!auth.isAuthenticated) {
+                        openAuthDialog({
+                          tab: 'login',
+                          reason: 'Entre novamente para reabrir seu Plano Semanal.',
+                        });
+                        return;
+                      }
+                      void weeklyPlans.togglePlanStatus('ACTIVE');
+                    }}
                   />
                 )}
               </div>
@@ -740,9 +895,14 @@ export function App() {
           <CatalogSection
             excludedTags={session.excludedTags}
             customPricesBrl={session.customPricesBrl}
-            onSetCustomPrice={session.setCustomPrice}
-            onRemoveCustomPrice={session.removeCustomPrice}
+            onSetCustomPrice={handleSetCustomPrice}
+            onRemoveCustomPrice={handleRemoveCustomPrice}
             isAuthenticated={auth.isAuthenticated}
+            isSyncingPrices={foodPricesSync.isSyncing}
+            pricesSyncError={foodPricesSync.syncError}
+            pricesSyncedVisible={foodPricesSync.syncedNoticeVisible}
+            onSyncPricesNow={handleSyncCustomPricesNow}
+            onOpenNeighborhoodPrices={() => openHistoryDrawer('prices')}
             onRequestAuthToSavePrices={openSavePricesAuthDialog}
             onGoToSimulator={() => {
               const started = session.simulateFromCurrentParams({
@@ -769,11 +929,10 @@ export function App() {
                 type="button"
                 aria-current={isActive ? 'page' : undefined}
                 onClick={() => setActiveTab(tab.id)}
-                className={`flex min-h-12 items-center justify-center gap-1.5 rounded-2xl px-2 py-2.5 text-xs font-bold transition ${
-                  isActive
-                    ? 'bg-emerald-700 text-white shadow-xs'
-                    : 'bg-stone-100 text-stone-700'
-                }`}
+                className={`flex min-h-12 items-center justify-center gap-1.5 rounded-2xl px-2 py-2.5 text-xs font-bold transition ${isActive
+                  ? 'bg-emerald-700 text-white shadow-xs'
+                  : 'bg-stone-100 text-stone-700'
+                  }`}
               >
                 {tab.icon}
                 <span>{tab.mobileLabel}</span>
@@ -810,12 +969,60 @@ export function App() {
         }}
         onLogout={async () => {
           await auth.logout();
-          session.clearPantryItems();
+          lastAuthenticatedUserIdRef.current = null;
+          resetAccountSessionState();
+          setFlyerDrawerOpen(false);
+          setResumeFlyerAfterAuth(false);
           setAuthModalOpen(false);
         }}
         onClose={() => {
           auth.clearAuthError();
           setAuthModalOpen(false);
+          setResumeFlyerAfterAuth(false);
+        }}
+      />
+
+      <FlyerScannerDrawer
+        isOpen={flyerDrawerOpen}
+        isAuthenticated={auth.isAuthenticated}
+        isSimulating={session.isSimulating}
+        simulationError={flyerSimulationActive ? session.simulationError : null}
+        formWarning={flyerDrawerWarning}
+        onClose={closeFlyerDrawer}
+        onConfirmPromotions={({ offers, saveToNeighborhoodPrices }) => {
+          setFlyerDrawerWarning(null);
+          const nextCustomPrices = saveToNeighborhoodPrices
+            ? { ...session.customPricesBrl, ...offers }
+            : undefined;
+          const started = session.simulateWithFlyerOffers(offers, {
+            customPricesSnapshot: nextCustomPrices,
+            onSuccess: () => {
+              if (nextCustomPrices) {
+                session.replaceCustomPrices(nextCustomPrices);
+                foodPricesSync.syncUpsertBatch(offers, nextCustomPrices);
+              }
+              setFlyerSimulationActive(false);
+              setFlyerDrawerOpen(false);
+              openMarketShoppingView();
+            },
+          });
+          if (started) {
+            setFlyerSimulationActive(true);
+          } else {
+            setFlyerSimulationActive(false);
+            setFlyerDrawerWarning(
+              'Verifique o orçamento semanal (R$ 30 a R$ 5.000) e a meta proteica na aba Simular antes de continuar.'
+            );
+          }
+        }}
+        onRequestAuth={() => {
+          setFlyerDrawerOpen(false);
+          setResumeFlyerAfterAuth(true);
+          openAuthDialog({
+            tab: 'login',
+            reason:
+              'Entre ou crie sua conta gratuita para ler encartes de ofertas e simular com as promoções.',
+          });
         }}
       />
 
@@ -863,6 +1070,49 @@ export function App() {
         onClose={() => {
           setDrawerFormWarning(null);
           setPantryDrawerOpen(false);
+        }}
+      />
+
+      <HistoryPricesDrawer
+        isOpen={historyDrawerOpen}
+        activeTab={historyDrawerTab}
+        onChangeTab={(nextTab) => setHistoryDrawerTab(nextTab)}
+        onClose={closeHistoryDrawer}
+        isAuthenticated={auth.isAuthenticated}
+        onRequestAuth={(reason) => {
+          setHistoryDrawerOpen(false);
+          openAuthDialog({ tab: 'login', reason });
+        }}
+        hasUnsavedLocalBasket={
+          session.activeBasket !== null && session.activePlan === null
+        }
+        summaries={weeklyPlans.historySummaries}
+        isLoadingHistory={weeklyPlans.isLoadingHistory}
+        selectedDetail={weeklyPlans.selectedPlanDetail}
+        loadingDetailPlanId={weeklyPlans.loadingDetailPlanId}
+        busyPlanId={weeklyPlans.busyPlanId}
+        drawerError={weeklyPlans.drawerError}
+        onRefreshHistory={() => {
+          void weeklyPlans.loadHistory();
+        }}
+        onRetryDrawerAction={() => {
+          void weeklyPlans.retryDrawerAction();
+        }}
+        onInspectPlan={(planId) => {
+          void weeklyPlans.loadPlanDetail(planId);
+        }}
+        onOpenPlanInMarket={(planId) => weeklyPlans.openPlanInMarket(planId)}
+        onDuplicatePlan={(planId) => weeklyPlans.duplicatePlanToMarket(planId)}
+        onDeletePlan={(planId) => weeklyPlans.deletePlanFromHistory(planId)}
+        customPricesBrl={session.customPricesBrl}
+        remotePriceDetails={foodPricesSync.remotePriceDetails}
+        isSyncingPrices={foodPricesSync.isSyncing}
+        pricesSyncError={foodPricesSync.syncError}
+        onSetCustomPrice={handleSetCustomPrice}
+        onRemoveCustomPrice={handleRemoveCustomPrice}
+        onClearAllPrices={handleClearAllCustomPrices}
+        onRetrySyncPrices={() => {
+          void handleSyncCustomPricesNow();
         }}
       />
     </div>

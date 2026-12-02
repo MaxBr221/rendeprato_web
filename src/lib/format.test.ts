@@ -4,6 +4,7 @@ import {
   calculateProteinPerReal,
   formatMarketSection,
   parseBrlInput,
+  parseCustomPriceInput,
 } from './format';
 
 describe('format helpers', () => {
@@ -12,8 +13,18 @@ describe('format helpers', () => {
     expect(parseBrlInput('19.95')).toBe(19.95);
     expect(parseBrlInput('  7,9  ')).toBe(7.9);
     expect(parseBrlInput('0')).toBeNull();
+    expect(parseBrlInput('0,004')).toBeNull();
     expect(parseBrlInput('-10')).toBeNull();
     expect(parseBrlInput('abc')).toBeNull();
+  });
+
+  it('enforces 0.01..5000.00 bounds for custom shelf prices', () => {
+    expect(parseCustomPriceInput('0,01')).toBe(0.01);
+    expect(parseCustomPriceInput('18,90')).toBe(18.9);
+    expect(parseCustomPriceInput('5000,00')).toBe(5000);
+    expect(parseCustomPriceInput('0,004')).toBeNull();
+    expect(parseCustomPriceInput('5000,01')).toBeNull();
+    expect(parseCustomPriceInput('-5')).toBeNull();
   });
 
   it('normalizes market section display names from API', () => {

@@ -1,5 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSimulatePlanMutation } from './api-hooks';
+import {
+  mergePricesWithFlyerOffers,
+  toPromotionalFoodIds,
+  type FoodPriceMap,
+} from './flyer';
 import { parseBrlInput } from './format';
 import {
   loadActiveBasketSession,
@@ -10,6 +15,7 @@ import {
   saveCheckedFoodIds,
   savePantryItems,
   saveVisitorSimulated,
+  type ActivePlanLink,
   type CachedMealPlanEntry,
   type PantryItemEntry,
 } from './storage';
@@ -26,12 +32,16 @@ import type {
   PlanSimulationRequest,
   PlanSimulationResponse,
   WeeklyMealPlanResponse,
+  WeeklyPlanDetailResponse,
 } from '../types/api';
 import {
   mergePantryUpsert,
   removePantryById,
-  toPantryItemRequests,
 } from './pantry';
+import {
+  buildPlanSimulationRequest,
+  fromWeeklyPlanDetail,
+} from './plans';
 import {
   applyBasketSubstitutionWithHistory,
   sumAccumulatedSavings,
@@ -59,16 +69,19 @@ export function useBasketSession(
   const [basketSnapshot, setBasketSnapshot] = useState<{
     result: PlanSimulationResponse;
     appliedSubstitutions: BasketSubstitutionRecord[];
+    activePlan: ActivePlanLink | null;
   } | null>(() =>
     initialSession
       ? {
           result: initialSession.result,
           appliedSubstitutions: initialSession.appliedSubstitutions ?? [],
+          activePlan: initialSession.activePlan ?? null,
         }
       : null
   );
   const activeBasket = basketSnapshot?.result ?? null;
   const appliedSubstitutions = basketSnapshot?.appliedSubstitutions ?? [];
+  const activePlan = basketSnapshot?.activePlan ?? null;
   const accumulatedSavingsBrl = sumAccumulatedSavings(appliedSubstitutions);
   const [weeklyBudgetInput, setWeeklyBudgetInput] = useState(
     () => initialSeed?.weeklyBudgetInput ?? '130,00'
@@ -84,6 +97,9 @@ export function useBasketSession(
   );
   const [customPricesBrl, setCustomPricesBrl] = useState<Record<number, number>>(
     () => initialSession?.customPricesBrl ?? {}
+  );
+  const [flyerOffers, setFlyerOffers] = useState<Record<number, number>>(
+    () => initialSession?.flyerOffers ?? {}
   );
   const [lastSimulatedCustomPrices, setLastSimulatedCustomPrices] = useState<
     Record<number, number>
@@ -118,8 +134,10 @@ export function useBasketSession(
       excludedTags,
       customPricesBrl,
       lastSimulatedCustomPrices,
+      flyerOffers,
       appliedSubstitutions: basketSnapshot.appliedSubstitutions,
       cachedMealPlan,
+      activePlan: basketSnapshot.activePlan,
     });
   }, [
     basketSnapshot,
@@ -129,6 +147,7 @@ export function useBasketSession(
     excludedTags,
     customPricesBrl,
     lastSimulatedCustomPrices,
+    flyerOffers,
     cachedMealPlan,
   ]);
 
@@ -149,6 +168,18 @@ export function useBasketSession(
       ...prev,
       [foodId]: price,
     }));
+    setFlyerOffers((prev) => {
+      if (prev[foodId] === undefined) {
+        return prev;
+      }
+      const next = { ...prev };
+      delete next[foodId];
+      return next;
+    });
+  }, []);
+
+  const clearFlyerOffers = useCallback(() => {
+    setFlyerOffers({});
   }, []);
 
   const removeCustomPrice = useCallback((foodId: number) => {
@@ -163,6 +194,10 @@ export function useBasketSession(
     setCustomPricesBrl({});
   }, []);
 
+  const replaceCustomPrices = useCallback((next: Record<number, number>) => {
+    setCustomPricesBrl({ ...next });
+  }, []);
+
   const toggleChecked = useCallback((foodId: number) => {
     setCheckedFoodIds((prev) =>
       prev.includes(foodId) ? prev.filter((id) => id !== foodId) : [...prev, foodId]
@@ -171,6 +206,10 @@ export function useBasketSession(
 
   const clearChecked = useCallback(() => {
     setCheckedFoodIds([]);
+  }, []);
+
+  const replaceCheckedFoodIds = useCallback((foodIds: number[]) => {
+    setCheckedFoodIds([...foodIds]);
   }, []);
 
   const applySubstitution = useCallback(
@@ -188,6 +227,7 @@ export function useBasketSession(
         return {
           result: next.basket,
           appliedSubstitutions: next.history,
+          activePlan: null,
         };
       });
       setCheckedFoodIds((prev) =>
@@ -215,6 +255,7 @@ export function useBasketSession(
         return {
           result: next.basket,
           appliedSubstitutions: next.history,
+          activePlan: null,
         };
       });
       if (targetRecord) {
@@ -233,7 +274,66 @@ export function useBasketSession(
 
   const updateCachedMealPlan = useCallback(
     (signature: string, plan: WeeklyMealPlanResponse) => {
-      setCachedMealPlan({ signature, plan });
+      const nextCache = { signature, plan };
+      setCachedMealPlan(nextCache);
+      if (basketSnapshot) {
+        saveActiveBasketSession({
+          result: basketSnapshot.result,
+          weeklyBudgetInput,
+          goal,
+          proteinTargetInput,
+          excludedTags,
+          customPricesBrl,
+          lastSimulatedCustomPrices,
+          flyerOffers,
+          appliedSubstitutions: basketSnapshot.appliedSubstitutions,
+          cachedMealPlan: nextCache,
+          activePlan: basketSnapshot.activePlan,
+        });
+      }
+    },
+    [
+      basketSnapshot,
+      weeklyBudgetInput,
+      goal,
+      proteinTargetInput,
+      excludedTags,
+      customPricesBrl,
+      lastSimulatedCustomPrices,
+      flyerOffers,
+    ]
+  );
+
+  const linkActivePlan = useCallback((nextPlanLink: ActivePlanLink | null) => {
+    setBasketSnapshot((prev) => {
+      if (!prev) {
+        return prev;
+      }
+      return {
+        ...prev,
+        activePlan: nextPlanLink,
+      };
+    });
+  }, []);
+
+  const loadSavedPlanIntoSession = useCallback(
+    (detail: WeeklyPlanDetailResponse) => {
+      const mapped = fromWeeklyPlanDetail(detail);
+      setGoal(mapped.result.goal);
+      setWeeklyBudgetInput(mapped.result.weeklyBudgetBrl.toFixed(2).replace('.', ','));
+      setProteinTargetInput(String(mapped.result.targetDailyProteinGrams));
+      setExcludedTags(mapped.excludedTags);
+      setCheckedFoodIds(mapped.checkedFoodIds);
+      setFlyerOffers({});
+      setLastSimulatedCustomPrices({});
+      setCachedMealPlan(null);
+      saveVisitorSimulated(true);
+      setHasVisitorSimulated(true);
+      setBasketSnapshot({
+        result: mapped.result,
+        appliedSubstitutions: [],
+        activePlan: mapped.activePlan,
+      });
     },
     []
   );
@@ -310,7 +410,11 @@ export function useBasketSession(
 
   function runSimulation(
     request: PlanSimulationRequest,
-    options: { mode?: SimulationMode; onSuccess?: () => void } = {}
+    options: {
+      mode?: SimulationMode;
+      nextFlyerOffers?: FoodPriceMap;
+      onSuccess?: () => void;
+    } = {}
   ) {
     const mode = options.mode ?? 'new';
     const snapshotCustomPrices = request.customPricesBrl
@@ -319,7 +423,14 @@ export function useBasketSession(
 
     simulateMutation.mutate(request, {
       onSuccess: (data) => {
-        setBasketSnapshot({ result: data, appliedSubstitutions: [] });
+        setBasketSnapshot({
+          result: data,
+          appliedSubstitutions: [],
+          activePlan: null,
+        });
+        if (options.nextFlyerOffers !== undefined) {
+          setFlyerOffers(options.nextFlyerOffers);
+        }
         setCachedMealPlan(null);
         setLastSimulatedCustomPrices(snapshotCustomPrices);
         saveVisitorSimulated(true);
@@ -335,7 +446,19 @@ export function useBasketSession(
     });
   }
 
-  function buildRequestFromCurrentParams(): PlanSimulationRequest | null {
+  const effectiveCustomPricesBrl = useMemo(
+    () => mergePricesWithFlyerOffers(customPricesBrl, flyerOffers),
+    [customPricesBrl, flyerOffers]
+  );
+  const promotionalFoodIds = useMemo(
+    () => toPromotionalFoodIds(flyerOffers),
+    [flyerOffers]
+  );
+
+  function buildRequestFromCurrentParams(options?: {
+    flyerOffersSnapshot?: FoodPriceMap;
+    customPricesSnapshot?: FoodPriceMap;
+  }): PlanSimulationRequest | null {
     const parsedBudget = parseBrlInput(weeklyBudgetInput);
     if (parsedBudget === null || parsedBudget < 30 || parsedBudget > 5000) {
       return null;
@@ -343,18 +466,16 @@ export function useBasketSession(
 
     const trimmedProtein = proteinTargetInput.trim();
     const parsedProtein = trimmedProtein.length > 0 ? Number(trimmedProtein) : undefined;
-    const customCount = Object.keys(customPricesBrl).length;
 
-    return {
+    return buildPlanSimulationRequest({
       weeklyBudgetBrl: parsedBudget,
       goal,
-      ...(parsedProtein !== undefined && Number.isInteger(parsedProtein)
-        ? { dailyProteinTargetGrams: parsedProtein }
-        : {}),
-      ...(excludedTags.length > 0 ? { excludedTags } : {}),
-      ...(customCount > 0 ? { customPricesBrl } : {}),
-      pantryItems: toPantryItemRequests(pantryItems),
-    };
+      dailyProteinTargetGrams: parsedProtein,
+      excludedTags,
+      customPricesBrl: options?.customPricesSnapshot ?? customPricesBrl,
+      flyerOffers: options?.flyerOffersSnapshot ?? flyerOffers,
+      pantryItems,
+    });
   }
 
   function simulateFromCurrentParams(
@@ -368,11 +489,35 @@ export function useBasketSession(
     return true;
   }
 
+  function simulateWithFlyerOffers(
+    offers: FoodPriceMap,
+    options: {
+      customPricesSnapshot?: FoodPriceMap;
+      onSuccess?: () => void;
+    } = {}
+  ): boolean {
+    const normalizedOffers = mergePricesWithFlyerOffers({}, offers);
+    const request = buildRequestFromCurrentParams({
+      flyerOffersSnapshot: normalizedOffers,
+      customPricesSnapshot: options.customPricesSnapshot,
+    });
+    if (!request) {
+      return false;
+    }
+    runSimulation(request, {
+      mode: 'new',
+      nextFlyerOffers: normalizedOffers,
+      onSuccess: options.onSuccess,
+    });
+    return true;
+  }
+
   return {
     hasInitialSession: initialSession !== null,
     hasVisitorSimulated,
     activeBasket,
     appliedSubstitutions,
+    activePlan,
     accumulatedSavingsBrl,
     defaultProfile,
     weeklyBudgetInput,
@@ -385,13 +530,20 @@ export function useBasketSession(
     toggleTag,
     clearTags,
     customPricesBrl,
+    effectiveCustomPricesBrl,
+    flyerOffers,
+    promotionalFoodIds,
     lastSimulatedCustomPrices,
     setCustomPrice,
     removeCustomPrice,
     clearCustomPrices,
+    replaceCustomPrices,
+    clearFlyerOffers,
+    simulateWithFlyerOffers,
     checkedFoodIds,
     toggleChecked,
     clearChecked,
+    replaceCheckedFoodIds,
     pantryItems,
     upsertPantryItem,
     removePantryItem,
@@ -399,6 +551,8 @@ export function useBasketSession(
     replacePantryItems,
     cachedMealPlan,
     updateCachedMealPlan,
+    linkActivePlan,
+    loadSavedPlanIntoSession,
     applySubstitution,
     undoSubstitution,
     saveCurrentAsDefaultProfile,

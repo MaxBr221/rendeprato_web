@@ -17,7 +17,7 @@ Corredor ou seção física do supermercado (como Açougue e Ovos, Hortifruti, L
 _Avoid_: Categoria nutricional, departamento
 
 **Preço de Prateleira**:
-Valor unitário real observado pelo usuário na gôndola do supermercado para um alimento, usado para substituir o preço de referência e recalcular a **Cesta Semanal** na hora.
+Valor unitário real observado pelo usuário na gôndola do supermercado para um alimento, usado para substituir o preço de referência, recalcular a **Cesta Semanal** na hora e sincronizar seus preços do bairro na conta quando autenticado.
 _Avoid_: Preço override, valor manual
 
 **Restrição Alimentar**:
@@ -51,3 +51,11 @@ _Avoid_: Estoque comercial, reserva doméstica, itens extras
 **Cardápio Semanal**:
 Organização prática das refeições da semana por dia ou em lotes de marmitas e receitas curtas montadas exclusivamente a partir dos alimentos comprados na **Cesta Semanal** e aproveitados da **Despensa**, respeitando cada **Restrição Alimentar** ativa como sugestão educativa de planejamento.
 _Avoid_: Dieta prescrita, plano clínico, tabela fixa
+
+**Plano Semanal**:
+Registro persistido na conta do **Usuário** de uma **Cesta Semanal** com título, status (`Ativa` ou `Concluída`), itens individuais sincronizáveis no **Modo Mercado** e histórico consultável ou duplicável para novas semanas.
+_Avoid_: Rascunho de compra, pedido fechado
+
+**Oferta de Encarte**:
+Produto e preço promocional temporário extraídos de um folheto de supermercado e revisados pelo **Usuário**, aplicados para priorizar e precificar aquele alimento na **Cesta Semanal** sem sobrescrever automaticamente os **Preços de Prateleira** salvos na conta.
+_Avoid_: Cupom de desconto, preço fixo de prateleira, tabela definitiva

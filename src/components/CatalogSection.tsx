@@ -20,8 +20,9 @@ import {
   formatMarketSection,
   formatPriceForInput,
   normalizeExclusionTags,
-  parseBrlInput,
+  parseCustomPriceInput,
 } from '../lib/format';
+import type { ApiError } from '../lib/api-client';
 import type { FoodCategory, FoodResponse } from '../types/api';
 import { ApiErrorAlert, LoadingCardsSkeleton } from './ApiFeedback';
 import { SavedPricesNotice, SavePricesButton } from './SavePricesControl';
@@ -33,6 +34,11 @@ interface CatalogSectionProps {
   onRemoveCustomPrice: (foodId: number) => void;
   onGoToSimulator: () => void;
   isAuthenticated?: boolean;
+  isSyncingPrices?: boolean;
+  pricesSyncError?: ApiError | null;
+  pricesSyncedVisible?: boolean;
+  onSyncPricesNow?: () => Promise<boolean> | void;
+  onOpenNeighborhoodPrices?: () => void;
   onRequestAuthToSavePrices?: () => void;
 }
 
@@ -43,6 +49,11 @@ export function CatalogSection({
   onRemoveCustomPrice,
   onGoToSimulator,
   isAuthenticated = false,
+  isSyncingPrices = false,
+  pricesSyncError = null,
+  pricesSyncedVisible = false,
+  onSyncPricesNow,
+  onOpenNeighborhoodPrices,
   onRequestAuthToSavePrices,
 }: CatalogSectionProps) {
   const [selectedCategory, setSelectedCategory] = useState<FoodCategory | undefined>(
@@ -53,7 +64,6 @@ export function CatalogSection({
   const [editingFoodId, setEditingFoodId] = useState<number | null>(null);
   const [priceDraft, setPriceDraft] = useState('');
   const [priceError, setPriceError] = useState<string | null>(null);
-  const [savedPricesFeedback, setSavedPricesFeedback] = useState(false);
 
   const activeExcludedTags = useMemo(
     () => (applyUserFilters ? excludedTags : []),
@@ -87,9 +97,9 @@ export function CatalogSection({
   }
 
   function savePrice(foodId: number) {
-    const parsed = parseBrlInput(priceDraft);
+    const parsed = parseCustomPriceInput(priceDraft);
     if (parsed === null) {
-      setPriceError('Informe um preço válido maior que zero.');
+      setPriceError('Informe um preço entre R$ 0,01 e R$ 5.000,00.');
       return;
     }
     onSetCustomPrice(foodId, parsed);
@@ -118,10 +128,20 @@ export function CatalogSection({
           <div className="flex flex-wrap items-center gap-2">
             <SavePricesButton
               isAuthenticated={isAuthenticated}
+              isSyncing={isSyncingPrices}
               onRequestAuth={onRequestAuthToSavePrices}
-              onSaveLocalNotice={() => setSavedPricesFeedback(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-3 py-2 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
+              onSyncPrices={onSyncPricesNow}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-3 py-2 text-xs font-bold text-emerald-900 hover:bg-emerald-100 disabled:opacity-60"
             />
+            {onOpenNeighborhoodPrices && (
+              <button
+                type="button"
+                onClick={onOpenNeighborhoodPrices}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-3 py-2 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
+              >
+                Gerenciar meus preços
+              </button>
+            )}
             <button
               type="button"
               onClick={onGoToSimulator}
@@ -134,8 +154,16 @@ export function CatalogSection({
         </div>
       )}
 
+      {pricesSyncError && (
+        <ApiErrorAlert
+          error={pricesSyncError}
+          onRetry={onSyncPricesNow ? () => void onSyncPricesNow() : undefined}
+          contextLabel="sincronizar seus Preços de Prateleira"
+        />
+      )}
+
       <SavedPricesNotice
-        visible={savedPricesFeedback && customPricesCount > 0}
+        visible={pricesSyncedVisible && customPricesCount > 0}
         isAuthenticated={isAuthenticated}
         className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-medium text-emerald-900"
       />

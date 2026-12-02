@@ -9,12 +9,15 @@ import {
   PackageCheck,
   PiggyBank,
   RotateCcw,
+  ScanLine,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Tag,
   Trash2,
 } from 'lucide-react';
+import type { FoodPriceMap } from '../lib/flyer';
+import { buildPlanSimulationRequest } from '../lib/plans';
 import {
   EDUCATIONAL_FILTER_OPTIONS,
   GOAL_METADATA,
@@ -23,7 +26,6 @@ import {
   formatGrams,
   parseBrlInput,
 } from '../lib/format';
-import { toPantryItemRequests } from '../lib/pantry';
 import type { PantryItemEntry } from '../lib/storage';
 import {
   areDefaultProfilesEqual,
@@ -54,6 +56,9 @@ interface SimulatorFormProps {
   onRequestAuthToSyncProfile?: () => void;
   pantryItems?: PantryItemEntry[];
   onOpenPantryDrawer?: () => void;
+  onOpenFlyerScanner?: () => void;
+  flyerOffers?: FoodPriceMap;
+  onClearFlyerOffers?: () => void;
   onSubmit: (request: PlanSimulationRequest) => void;
   isLoading: boolean;
   hasResult: boolean;
@@ -79,6 +84,9 @@ export function SimulatorForm({
   onRequestAuthToSyncProfile,
   pantryItems = [],
   onOpenPantryDrawer,
+  onOpenFlyerScanner,
+  flyerOffers = {},
+  onClearFlyerOffers,
   onSubmit,
   isLoading,
   hasResult,
@@ -91,6 +99,7 @@ export function SimulatorForm({
 
   const selectedGoalMeta = GOAL_METADATA[goal];
   const customPricesCount = Object.keys(customPricesBrl).length;
+  const flyerOffersCount = Object.keys(flyerOffers).length;
   const matchesSavedDefault =
     defaultProfile !== null &&
     areDefaultProfilesEqual(defaultProfile, {
@@ -192,16 +201,15 @@ export function SimulatorForm({
       return;
     }
 
-    const payload: PlanSimulationRequest = {
+    const payload = buildPlanSimulationRequest({
       weeklyBudgetBrl: validated.weeklyBudgetBrl,
       goal,
-      ...(validated.dailyProteinTargetGrams !== undefined
-        ? { dailyProteinTargetGrams: validated.dailyProteinTargetGrams }
-        : {}),
-      ...(excludedTags.length > 0 ? { excludedTags } : {}),
-      ...(customPricesCount > 0 ? { customPricesBrl } : {}),
-      pantryItems: toPantryItemRequests(pantryItems),
-    };
+      dailyProteinTargetGrams: validated.dailyProteinTargetGrams,
+      excludedTags,
+      customPricesBrl,
+      flyerOffers,
+      pantryItems,
+    });
 
     onSubmit(payload);
   }
@@ -563,6 +571,40 @@ export function SimulatorForm({
               <PackageCheck className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
               O que já tenho em casa
             </button>
+          </div>
+        )}
+
+        {onOpenFlyerScanner && (
+          <div className="flex flex-col gap-2 rounded-2xl border border-stone-200 bg-stone-50/80 px-3.5 py-3 text-xs sm:flex-row sm:items-center sm:justify-between">
+            <div className="space-y-0.5">
+              <p className="font-semibold text-stone-800">
+                Ofertas de Encarte
+                {flyerOffersCount > 0 ? ` (${flyerOffersCount} ativas)` : ''}
+              </p>
+              <p className="text-stone-600">
+                Fotografe o folheto do mercado para priorizar as promoções na sua cesta.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {flyerOffersCount > 0 && onClearFlyerOffers && (
+                <button
+                  type="button"
+                  onClick={onClearFlyerOffers}
+                  className="inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs font-semibold text-stone-700 transition hover:bg-stone-100"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                  Limpar Ofertas de Encarte
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onOpenFlyerScanner}
+                className="inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-white px-3.5 py-2 text-xs font-bold text-emerald-900 transition hover:bg-emerald-50"
+              >
+                <ScanLine className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                Ler encarte de ofertas
+              </button>
+            </div>
           </div>
         )}
 

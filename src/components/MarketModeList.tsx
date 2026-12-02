@@ -21,14 +21,20 @@ import {
   formatMarketSection,
   formatPriceForInput,
   getMarketSectionOrder,
-  parseBrlInput,
+  parseCustomPriceInput,
 } from '../lib/format';
+import {
+  mergePricesWithFlyerOffers,
+  toPromotionalFoodIds,
+} from '../lib/flyer';
+import type { ApiError } from '../lib/api-client';
 import type { BasketSubstitutionRecord } from '../lib/substitutions';
 import type {
   FoodSubstitutionOptionResponse,
   GoalType,
   ShoppingBasketItemResponse,
 } from '../types/api';
+import { ApiErrorAlert } from './ApiFeedback';
 import { SavedPricesNotice, SavePricesButton } from './SavePricesControl';
 import { SubstitutionPanel } from './SubstitutionPanel';
 
@@ -52,7 +58,17 @@ interface MarketModeListProps {
   ) => void;
   onUndoSubstitution?: (recordId: string) => void;
   isAuthenticated?: boolean;
+  isSyncingPrices?: boolean;
+  pricesSyncError?: ApiError | null;
+  pricesSyncedVisible?: boolean;
+  onSyncPricesNow?: () => Promise<boolean> | void;
+  onOpenNeighborhoodPrices?: () => void;
   onRequestAuthToSavePrices?: () => void;
+  isCompletedPlan?: boolean;
+  isUpdatingPlanStatus?: boolean;
+  onReopenCompletedPlan?: () => void;
+  flyerOffers?: Record<number, number>;
+  onClearFlyerOffers?: () => void;
 }
 
 function arePriceMapsEqual(a: Record<number, number>, b: Record<number, number>): boolean {
@@ -104,7 +120,17 @@ export function MarketModeList({
   onApplySubstitution,
   onUndoSubstitution,
   isAuthenticated = false,
+  isSyncingPrices = false,
+  pricesSyncError = null,
+  pricesSyncedVisible = false,
+  onSyncPricesNow,
+  onOpenNeighborhoodPrices,
   onRequestAuthToSavePrices,
+  isCompletedPlan = false,
+  isUpdatingPlanStatus = false,
+  onReopenCompletedPlan,
+  flyerOffers = {},
+  onClearFlyerOffers,
 }: MarketModeListProps) {
   const [editingFoodId, setEditingFoodId] = useState<number | null>(null);
   const [swappingFoodId, setSwappingFoodId] = useState<number | null>(null);
@@ -112,7 +138,9 @@ export function MarketModeList({
   const [priceDraftError, setPriceDraftError] = useState<string | null>(null);
   const [hideChecked, setHideChecked] = useState(false);
   const [pendingScrollDomId, setPendingScrollDomId] = useState<string | null>(null);
-  const [savedPricesFeedback, setSavedPricesFeedback] = useState(false);
+
+  const activeEditingFoodId = isCompletedPlan ? null : editingFoodId;
+  const activeSwappingFoodId = isCompletedPlan ? null : swappingFoodId;
 
   const checkedSet = useMemo(() => new Set(checkedFoodIds), [checkedFoodIds]);
 
@@ -142,8 +170,17 @@ export function MarketModeList({
   const progressPct =
     items.length > 0 ? Math.round((checkedInBasketCount / items.length) * 100) : 0;
 
+  const effectiveCustomPricesBrl = useMemo(
+    () => mergePricesWithFlyerOffers(customPricesBrl, flyerOffers),
+    [customPricesBrl, flyerOffers]
+  );
+  const flyerFoodIdSet = useMemo(
+    () => new Set(toPromotionalFoodIds(flyerOffers)),
+    [flyerOffers]
+  );
+
   const hasPendingPriceChanges = !arePriceMapsEqual(
-    customPricesBrl,
+    effectiveCustomPricesBrl,
     lastSimulatedCustomPrices
   );
   const customPricesCount = Object.keys(customPricesBrl).length;
@@ -171,16 +208,16 @@ export function MarketModeList({
   }
 
   function openPriceEditor(item: ShoppingBasketItemResponse) {
-    const initialPrice = customPricesBrl[item.foodId] ?? item.unitPriceBrl;
+    const initialPrice = effectiveCustomPricesBrl[item.foodId] ?? item.unitPriceBrl;
     setEditingFoodId(item.foodId);
     setPriceDraft(formatPriceForInput(initialPrice));
     setPriceDraftError(null);
   }
 
   function savePriceEditor(foodId: number) {
-    const parsed = parseBrlInput(priceDraft);
+    const parsed = parseCustomPriceInput(priceDraft);
     if (parsed === null) {
-      setPriceDraftError('Informe um preço maior que zero (ex.: 18,90).');
+      setPriceDraftError('Informe um preço entre R$ 0,01 e R$ 5.000,00.');
       return;
     }
     onSetCustomPrice(foodId, parsed);
@@ -219,8 +256,9 @@ export function MarketModeList({
                 </button>
                 <button
                   type="button"
+                  disabled={isCompletedPlan}
                   onClick={onClearChecked}
-                  className="inline-flex min-h-10 items-center gap-1 rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs font-semibold text-stone-700 transition hover:bg-stone-50"
+                  className="inline-flex min-h-10 items-center gap-1 rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs font-semibold text-stone-700 transition hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Eraser className="h-3.5 w-3.5" aria-hidden="true" />
                   Limpar carrinho
@@ -246,7 +284,33 @@ export function MarketModeList({
           </div>
         </div>
 
-        {/* Ação de recálculo com preços de prateleira */}
+        {/* Ofertas de Encarte ativas na simulação */}
+        {flyerFoodIdSet.size > 0 && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-950">
+            <span>
+              <strong>
+                {flyerFoodIdSet.size}{' '}
+                {flyerFoodIdSet.size === 1
+                  ? 'Oferta de Encarte ativa'
+                  : 'Ofertas de Encarte ativas'}
+              </strong>{' '}
+              aplicadas na simulação atual sem alterar seus Preços de Prateleira da conta.
+            </span>
+            {onClearFlyerOffers && (
+              <button
+                type="button"
+                disabled={isCompletedPlan}
+                onClick={onClearFlyerOffers}
+                className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-3 py-1.5 text-xs font-bold text-emerald-900 transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                Limpar Ofertas de Encarte
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Ação de recálculo com Preços de Prateleira */}
         {(hasPendingPriceChanges || customPricesCount > 0) && (
           <div
             className={`mt-4 flex flex-col gap-3 rounded-2xl border p-3.5 sm:flex-row sm:items-center sm:justify-between ${
@@ -270,18 +334,30 @@ export function MarketModeList({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <SavePricesButton
-                isAuthenticated={isAuthenticated}
-                onRequestAuth={onRequestAuthToSavePrices}
-                onSaveLocalNotice={() => setSavedPricesFeedback(true)}
-                className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-xs font-bold text-stone-800 transition hover:bg-stone-100"
-              />
+              {customPricesCount > 0 && (
+                <SavePricesButton
+                  isAuthenticated={isAuthenticated}
+                  isSyncing={isSyncingPrices}
+                  onRequestAuth={onRequestAuthToSavePrices}
+                  onSyncPrices={onSyncPricesNow}
+                  className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-xs font-bold text-stone-800 transition hover:bg-stone-100 disabled:opacity-60"
+                />
+              )}
+              {onOpenNeighborhoodPrices && customPricesCount > 0 && (
+                <button
+                  type="button"
+                  onClick={onOpenNeighborhoodPrices}
+                  className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-xs font-bold text-stone-800 transition hover:bg-stone-100"
+                >
+                  Gerenciar meus preços
+                </button>
+              )}
 
               <button
                 type="button"
                 onClick={onRecalculate}
-                disabled={isRecalculating}
-                className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-xl bg-stone-900 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-stone-800 disabled:opacity-60"
+                disabled={isRecalculating || isCompletedPlan}
+                className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-xl bg-stone-900 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-stone-800 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <RefreshCw
                   className={`h-3.5 w-3.5 ${isRecalculating ? 'animate-spin' : ''}`}
@@ -295,11 +371,44 @@ export function MarketModeList({
           </div>
         )}
 
+        {pricesSyncError && (
+          <div className="mt-3">
+            <ApiErrorAlert
+              error={pricesSyncError}
+              onRetry={onSyncPricesNow ? () => void onSyncPricesNow() : undefined}
+              contextLabel="sincronizar seus Preços de Prateleira"
+            />
+          </div>
+        )}
+
         <SavedPricesNotice
-          visible={savedPricesFeedback && customPricesCount > 0}
+          visible={pricesSyncedVisible && customPricesCount > 0}
           isAuthenticated={isAuthenticated}
           className="mt-2 text-xs font-medium text-emerald-800"
         />
+
+        {isCompletedPlan && (
+          <div
+            role="status"
+            className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950"
+          >
+            <span>
+              <strong>Plano Semanal concluído</strong> — reabra a semana para marcar itens ou
+              editar preços no carrinho.
+            </span>
+            {onReopenCompletedPlan && (
+              <button
+                type="button"
+                disabled={isUpdatingPlanStatus}
+                onClick={onReopenCompletedPlan}
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-amber-900 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-amber-950 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                Reabrir semana
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Pílulas horizontais fixas de salto rápido por Setor do Mercado */}
@@ -377,8 +486,8 @@ export function MarketModeList({
                   const isChecked = checkedSet.has(item.foodId);
                   const customPrice = customPricesBrl[item.foodId];
                   const isCustomPriceSet = customPrice !== undefined;
-                  const isEditing = editingFoodId === item.foodId;
-                  const isSwapping = swappingFoodId === item.foodId;
+                  const isEditing = activeEditingFoodId === item.foodId;
+                  const isSwapping = activeSwappingFoodId === item.foodId;
                   const itemSwaps = appliedSubstitutions.filter(
                     (record) => record.targetFoodId === item.foodId
                   );
@@ -398,9 +507,10 @@ export function MarketModeList({
                         type="button"
                         role="checkbox"
                         aria-checked={isChecked}
+                        disabled={isCompletedPlan}
                         aria-label={`Marcar ${item.name} no carrinho`}
                         onClick={() => onToggleChecked(item.foodId)}
-                        className="flex min-h-12 w-full cursor-pointer items-start gap-3 rounded-2xl p-1 text-left transition active:scale-[0.995]"
+                        className="flex min-h-12 w-full cursor-pointer items-start gap-3 rounded-2xl p-1 text-left transition active:scale-[0.995] disabled:cursor-not-allowed disabled:opacity-75"
                       >
                         <span
                           aria-hidden="true"
@@ -435,6 +545,11 @@ export function MarketModeList({
                                 <span>{formatDecimal1(item.totalProteinGrams)}g prot</span>
                                 <span className="text-stone-400">•</span>
                                 <span>{formatCalories(item.totalCalories)}</span>
+                                {flyerFoodIdSet.has(item.foodId) && (
+                                  <span className="inline-flex items-center rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-900">
+                                    Oferta de Encarte
+                                  </span>
+                                )}
                               </span>
                             </span>
 
@@ -456,11 +571,12 @@ export function MarketModeList({
                           <>
                             <button
                               type="button"
+                              disabled={isCompletedPlan}
                               onClick={() => {
                                 setSwappingFoodId(null);
                                 openPriceEditor(item);
                               }}
-                              className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1.5 text-xs font-semibold text-stone-700 transition hover:border-stone-300 hover:bg-stone-100"
+                              className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1.5 text-xs font-semibold text-stone-700 transition hover:border-stone-300 hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-50"
                             >
                               <Pencil className="h-3 w-3" aria-hidden="true" />
                               Ajustar preço na prateleira
@@ -468,6 +584,7 @@ export function MarketModeList({
 
                             <button
                               type="button"
+                              disabled={isCompletedPlan}
                               aria-expanded={isSwapping}
                               onClick={() => {
                                 setEditingFoodId(null);
@@ -475,7 +592,7 @@ export function MarketModeList({
                                   prev === item.foodId ? null : item.foodId
                                 );
                               }}
-                              className={`inline-flex min-h-9 items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
+                              className={`inline-flex min-h-9 items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${
                                 isSwapping
                                   ? 'border-emerald-700 bg-emerald-700 text-white'
                                   : 'border-emerald-200 bg-emerald-50/70 text-emerald-900 hover:border-emerald-300 hover:bg-emerald-100'
@@ -498,8 +615,9 @@ export function MarketModeList({
                                 <button
                                   key={swap.id}
                                   type="button"
+                                  disabled={isCompletedPlan}
                                   onClick={() => onUndoSubstitution(swap.id)}
-                                  className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-950 transition hover:bg-amber-100"
+                                  className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-950 transition hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
                                 >
                                   <RotateCcw className="h-3 w-3" aria-hidden="true" />
                                   Desfazer troca ({swap.previousSourceItem.name})
@@ -511,9 +629,10 @@ export function MarketModeList({
                                 Preço informado: {formatBrl(customPrice)}
                                 <button
                                   type="button"
+                                  disabled={isCompletedPlan}
                                   onClick={() => onRemoveCustomPrice(item.foodId)}
                                   aria-label={`Restaurar preço padrão de ${item.name}`}
-                                  className="rounded p-1 text-amber-800 hover:bg-amber-200"
+                                  className="rounded p-1 text-amber-800 hover:bg-amber-200 disabled:cursor-not-allowed disabled:opacity-50"
                                 >
                                   <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                                 </button>
@@ -585,7 +704,7 @@ export function MarketModeList({
                           sourceItem={item}
                           goal={goal}
                           excludedTags={excludedTags}
-                          customPricesBrl={customPricesBrl}
+                          customPricesBrl={effectiveCustomPricesBrl}
                           onConfirm={(option) => {
                             onApplySubstitution(item.foodId, option);
                             setSwappingFoodId(null);

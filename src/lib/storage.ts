@@ -5,7 +5,13 @@ import type {
   PlanSimulationResponse,
   ShoppingBasketItemResponse,
   WeeklyMealPlanResponse,
+  WeeklyPlanStatus,
 } from '../types/api';
+import {
+  POSITIVE_INT_KEY_REGEX,
+  isPlainRecord,
+  isPositivePriceMap,
+} from './format';
 import { normalizeWeeklyMealPlanResponse } from './meal-plan';
 import { isValidPantryGrams } from './pantry';
 import type { BasketSubstitutionRecord } from './substitutions';
@@ -31,6 +37,13 @@ export interface CachedMealPlanEntry {
   plan: WeeklyMealPlanResponse;
 }
 
+export interface ActivePlanLink {
+  planId: number;
+  title: string;
+  status: WeeklyPlanStatus;
+  itemIdsByFoodId: Record<number, number>;
+}
+
 export interface PersistedBasketSession {
   result: PlanSimulationResponse;
   weeklyBudgetInput: string;
@@ -39,8 +52,10 @@ export interface PersistedBasketSession {
   excludedTags: string[];
   customPricesBrl: Record<number, number>;
   lastSimulatedCustomPrices: Record<number, number>;
+  flyerOffers?: Record<number, number>;
   appliedSubstitutions?: BasketSubstitutionRecord[];
   cachedMealPlan?: CachedMealPlanEntry | null;
+  activePlan?: ActivePlanLink | null;
 }
 
 export function readStorageItem(key: string): string | null {
@@ -70,17 +85,7 @@ export function writeStorageItem(key: string, value: string | null): void {
 }
 
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
-function isPriceRecord(value: unknown): value is Record<number, number> {
-  if (!isPlainObject(value)) {
-    return false;
-  }
-  return Object.entries(value).every(
-    ([key, val]) =>
-      Number.isInteger(Number(key)) && typeof val === 'number' && Number.isFinite(val)
-  );
+  return isPlainRecord(value);
 }
 
 export function isGoalType(value: unknown): value is GoalType {
@@ -118,6 +123,7 @@ function isPlanSimulationResponse(value: unknown): value is PlanSimulationRespon
     typeof value.estimatedDailyProteinGrams === 'number' &&
     typeof value.estimatedDailyCalories === 'number' &&
     Array.isArray(value.shoppingList) &&
+    value.shoppingList.every(isShoppingBasketItem) &&
     Array.isArray(value.notes)
   );
 }
@@ -200,6 +206,43 @@ function parseCachedMealPlanEntry(value: unknown): CachedMealPlanEntry | null {
   };
 }
 
+function parseActivePlanLink(value: unknown): ActivePlanLink | null {
+  if (!isPlainObject(value)) {
+    return null;
+  }
+  if (
+    typeof value.planId !== 'number' ||
+    !Number.isInteger(value.planId) ||
+    value.planId <= 0 ||
+    typeof value.title !== 'string' ||
+    value.title.trim().length === 0 ||
+    (value.status !== 'ACTIVE' && value.status !== 'COMPLETED') ||
+    !isPlainObject(value.itemIdsByFoodId)
+  ) {
+    return null;
+  }
+
+  const itemIdsByFoodId: Record<number, number> = {};
+  for (const [foodIdKey, itemId] of Object.entries(value.itemIdsByFoodId)) {
+    if (
+      !POSITIVE_INT_KEY_REGEX.test(foodIdKey) ||
+      typeof itemId !== 'number' ||
+      !Number.isInteger(itemId) ||
+      itemId <= 0
+    ) {
+      return null;
+    }
+    itemIdsByFoodId[Number(foodIdKey)] = itemId;
+  }
+
+  return {
+    planId: value.planId,
+    title: value.title,
+    status: value.status,
+    itemIdsByFoodId,
+  };
+}
+
 export function loadActiveBasketSession(): PersistedBasketSession | null {
   const raw = readStorageItem(ACTIVE_BASKET_STORAGE_KEY);
   if (!raw) {
@@ -217,8 +260,8 @@ export function loadActiveBasketSession(): PersistedBasketSession | null {
       typeof parsed.proteinTargetInput !== 'string' ||
       !Array.isArray(parsed.excludedTags) ||
       !parsed.excludedTags.every((tag): tag is string => typeof tag === 'string') ||
-      !isPriceRecord(parsed.customPricesBrl) ||
-      !isPriceRecord(parsed.lastSimulatedCustomPrices)
+      !isPositivePriceMap(parsed.customPricesBrl) ||
+      !isPositivePriceMap(parsed.lastSimulatedCustomPrices)
     ) {
       return null;
     }
@@ -228,6 +271,8 @@ export function loadActiveBasketSession(): PersistedBasketSession | null {
       : [];
 
     const cachedMealPlan = parseCachedMealPlanEntry(parsed.cachedMealPlan);
+    const activePlan = parseActivePlanLink(parsed.activePlan);
+    const flyerOffers = isPositivePriceMap(parsed.flyerOffers) ? parsed.flyerOffers : {};
 
     const safeResult: PlanSimulationResponse = {
       ...parsed.result,
@@ -248,8 +293,10 @@ export function loadActiveBasketSession(): PersistedBasketSession | null {
       excludedTags: parsed.excludedTags,
       customPricesBrl: parsed.customPricesBrl,
       lastSimulatedCustomPrices: parsed.lastSimulatedCustomPrices,
+      flyerOffers,
       appliedSubstitutions,
       cachedMealPlan,
+      activePlan,
     };
   } catch {
     return null;

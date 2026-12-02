@@ -1019,4 +1019,462 @@ describe('api-client', () => {
       })
     ).rejects.toMatchObject({ kind: 'http', status: 502 });
   });
+
+  it('supports listMyFoodPrices, upsertMyFoodPrices, deleteMyFoodPrice (204), and resetMyFoodPrices (204) with Bearer refresh and ProblemDetail propagation', async () => {
+    saveAuthSession(toAuthSession(INITIAL_AUTH));
+    let refreshed = false;
+
+    const remotePrices = [
+      {
+        foodId: 1,
+        foodName: 'Peito de frango sem pele',
+        unitLabel: '1 kg',
+        defaultPriceBrl: 21.9,
+        customPriceBrl: 18.9,
+        updatedAt: '2026-12-01T10:00:00Z',
+      },
+    ];
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const authHeader = new Headers(init?.headers).get('Authorization');
+
+      if (url.endsWith('/api/v1/auth/refresh')) {
+        return new Response(JSON.stringify(ROTATED_AUTH), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      if (url.endsWith('/api/v1/users/me/food-prices') && (!init?.method || init.method === 'GET')) {
+        if (!refreshed && authHeader === 'Bearer expired-access-token') {
+          refreshed = true;
+          return new Response(JSON.stringify({ title: 'Token expirado', status: 401 }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/problem+json' },
+          });
+        }
+        expect(authHeader).toBe('Bearer fresh-access-token');
+        return new Response(JSON.stringify(remotePrices), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      if (url.endsWith('/api/v1/users/me/food-prices') && init?.method === 'PUT') {
+        expect(authHeader).toBe('Bearer fresh-access-token');
+        expect(JSON.parse(String(init.body))).toEqual({
+          items: [{ foodId: 1, priceBrl: 17.5 }],
+        });
+        return new Response(
+          JSON.stringify([{ ...remotePrices[0], customPriceBrl: 17.5 }]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (url.endsWith('/api/v1/users/me/food-prices/1') && init?.method === 'DELETE') {
+        expect(authHeader).toBe('Bearer fresh-access-token');
+        return new Response(null, { status: 204 });
+      }
+
+      if (url.endsWith('/api/v1/users/me/food-prices') && init?.method === 'DELETE') {
+        expect(authHeader).toBe('Bearer fresh-access-token');
+        return new Response(null, { status: 204 });
+      }
+
+      throw new Error(`Unexpected call: ${init?.method ?? 'GET'} ${url}`);
+    });
+
+    const listed = await rendePratoApi.listMyFoodPrices();
+    expect(listed).toEqual(remotePrices);
+
+    const upserted = await rendePratoApi.upsertMyFoodPrices({
+      items: [{ foodId: 1, priceBrl: 17.5 }],
+    });
+    expect(upserted[0].customPriceBrl).toBe(17.5);
+
+    await expect(rendePratoApi.deleteMyFoodPrice(1)).resolves.toBeUndefined();
+    await expect(rendePratoApi.resetMyFoodPrices()).resolves.toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+  });
+
+  it('supports full BACK-007 WeeklyPlan lifecycle endpoints and propagates ProblemDetail/network errors', async () => {
+    saveAuthSession(
+      toAuthSession({
+        ...INITIAL_AUTH,
+        accessToken: 'jwt-plans',
+      })
+    );
+
+    const baseDetail = {
+      id: 42,
+      title: 'Cesta Hipertrofia — 01/12',
+      status: 'ACTIVE',
+      goal: 'HIPERTROFIA',
+      weeklyBudgetBrl: 130,
+      estimatedTotalBrl: 56.78,
+      checkedItemsTotalBrl: 0,
+      remainingBudgetBrl: 73.22,
+      overBudget: false,
+      totalItemsCount: 1,
+      checkedItemsCount: 0,
+      targetDailyProteinGrams: 130,
+      estimatedDailyProteinGrams: 120,
+      estimatedDailyCalories: 1850,
+      excludedTags: [],
+      items: [
+        {
+          id: 501,
+          foodId: 1,
+          name: 'Peito de frango sem pele',
+          category: 'PROTEINA',
+          marketSection: 'Acougue e Ovos',
+          quantity: 2,
+          unitLabel: '1 kg',
+          unitPriceBrl: 21.9,
+          totalPriceBrl: 43.8,
+          totalProteinGrams: 640,
+          totalCalories: 3180,
+          checked: false,
+        },
+      ],
+      pantryItemsUsed: [],
+      notes: [],
+      createdAt: '2026-12-01T11:00:00Z',
+      updatedAt: '2026-12-01T11:00:00Z',
+    };
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer jwt-plans');
+
+      if (url.endsWith('/api/v1/plans') && method === 'POST') {
+        expect(JSON.parse(String(init?.body))).toMatchObject({
+          title: 'Cesta Hipertrofia — 01/12',
+          goal: 'HIPERTROFIA',
+          items: [{ foodId: 1, quantity: 2, unitPriceBrl: 21.9 }],
+        });
+        return new Response(JSON.stringify(baseDetail), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      if (url.endsWith('/api/v1/plans') && method === 'GET') {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 42,
+              title: 'Cesta Hipertrofia — 01/12',
+              status: 'ACTIVE',
+              goal: 'HIPERTROFIA',
+              weeklyBudgetBrl: 130,
+              estimatedTotalBrl: 56.78,
+              checkedItemsTotalBrl: 0,
+              remainingBudgetBrl: 73.22,
+              overBudget: false,
+              totalItemsCount: 1,
+              checkedItemsCount: 0,
+              createdAt: '2026-12-01T11:00:00Z',
+              updatedAt: '2026-12-01T11:00:00Z',
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (url.endsWith('/api/v1/plans/42') && method === 'GET') {
+        return new Response(JSON.stringify(baseDetail), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      if (url.endsWith('/api/v1/plans/42/items/501') && method === 'PATCH') {
+        expect(JSON.parse(String(init?.body))).toEqual({ checked: true });
+        return new Response(
+          JSON.stringify({
+            ...baseDetail,
+            checkedItemsCount: 1,
+            checkedItemsTotalBrl: 43.8,
+            items: [{ ...baseDetail.items[0], checked: true }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (url.endsWith('/api/v1/plans/42/status') && method === 'PATCH') {
+        expect(JSON.parse(String(init?.body))).toEqual({ status: 'COMPLETED' });
+        return new Response(
+          JSON.stringify({ ...baseDetail, status: 'COMPLETED' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (url.endsWith('/api/v1/plans/42/duplicate') && method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            ...baseDetail,
+            id: 43,
+            title: 'Cópia Semana',
+            status: 'ACTIVE',
+            checkedItemsCount: 0,
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (url.endsWith('/api/v1/plans/42') && method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+
+      if (url.endsWith('/api/v1/plans/43/items/501') && method === 'PATCH') {
+        return new Response(
+          JSON.stringify({
+            title: 'Regra de negócio',
+            status: 422,
+            detail: 'Plano semanal concluido nao pode ser editado no Modo Mercado.',
+          }),
+          { status: 422, headers: { 'Content-Type': 'application/problem+json' } }
+        );
+      }
+
+      throw new Error(`Unexpected call: ${method} ${url}`);
+    });
+
+    const created = await rendePratoApi.createPlan({
+      title: 'Cesta Hipertrofia — 01/12',
+      goal: 'HIPERTROFIA',
+      weeklyBudgetBrl: 130,
+      targetDailyProteinGrams: 130,
+      excludedTags: [],
+      items: [{ foodId: 1, quantity: 2, unitPriceBrl: 21.9 }],
+      pantryItems: [],
+    });
+    expect(created.id).toBe(42);
+
+    const summaries = await rendePratoApi.listPlans();
+    expect(summaries).toHaveLength(1);
+    expect(summaries[0].title).toBe('Cesta Hipertrofia — 01/12');
+
+    const detail = await rendePratoApi.getPlan(42);
+    expect(detail.items[0].id).toBe(501);
+
+    const checked = await rendePratoApi.updatePlanMarketItem(42, 501, { checked: true });
+    expect(checked.checkedItemsCount).toBe(1);
+
+    const completed = await rendePratoApi.updatePlanStatus(42, { status: 'COMPLETED' });
+    expect(completed.status).toBe('COMPLETED');
+
+    const duplicated = await rendePratoApi.duplicatePlan(42, { title: 'Cópia Semana' });
+    expect(duplicated.id).toBe(43);
+    expect(duplicated.checkedItemsCount).toBe(0);
+
+    await expect(rendePratoApi.deletePlan(42)).resolves.toBeUndefined();
+
+    await expect(
+      rendePratoApi.updatePlanMarketItem(43, 501, { checked: true })
+    ).rejects.toMatchObject({
+      kind: 'business',
+      status: 422,
+      detail: 'Plano semanal concluido nao pode ser editado no Modo Mercado.',
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(8);
+  });
+
+  it('rejects malformed 200 payloads with 502 ApiError and propagates 500/network failures on /plans and /food-prices', async () => {
+    saveAuthSession(toAuthSession(ROTATED_AUTH));
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/users/me/food-prices')) {
+        return new Response(JSON.stringify([{ foodId: -1, priceBrl: 'invalido' }]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/plans')) {
+        return new Response(JSON.stringify([{ id: 'bad' }]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/plans/99')) {
+        return new Response(JSON.stringify({ id: 99, title: 'Incompleto', items: 'invalid' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/plans/99/status')) {
+        return new Response(
+          JSON.stringify({ title: 'Erro interno', status: 500, detail: 'Banco indisponível' }),
+          { status: 500, headers: { 'Content-Type': 'application/problem+json' } }
+        );
+      }
+      throw new TypeError('Failed to fetch');
+    });
+
+    await expect(rendePratoApi.listMyFoodPrices()).rejects.toMatchObject({
+      kind: 'http',
+      status: 502,
+    });
+    await expect(
+      rendePratoApi.upsertMyFoodPrices({ items: [{ foodId: 1, priceBrl: 18.9 }] })
+    ).rejects.toMatchObject({
+      kind: 'http',
+      status: 502,
+    });
+    await expect(rendePratoApi.listPlans()).rejects.toMatchObject({
+      kind: 'http',
+      status: 502,
+    });
+    await expect(
+      rendePratoApi.createPlan({
+        title: 'Teste',
+        goal: 'HIPERTROFIA',
+        weeklyBudgetBrl: 130,
+        targetDailyProteinGrams: 130,
+        excludedTags: [],
+        items: [{ foodId: 1, quantity: 1, unitPriceBrl: 20 }],
+        pantryItems: [],
+      })
+    ).rejects.toMatchObject({
+      kind: 'http',
+      status: 502,
+    });
+    await expect(rendePratoApi.getPlan(99)).rejects.toMatchObject({
+      kind: 'http',
+      status: 502,
+    });
+    await expect(
+      rendePratoApi.updatePlanStatus(99, { status: 'COMPLETED' })
+    ).rejects.toMatchObject({
+      kind: 'http',
+      status: 500,
+    });
+    await expect(
+      rendePratoApi.updatePlanMarketItem(99, 501, { checked: true })
+    ).rejects.toMatchObject({
+      kind: 'network',
+    });
+  });
+
+  it('uploads flyer image as multipart FormData without forcing JSON Content-Type, normalizes image/jpg, refreshes 401, maps 413/422/503 errors, and rejects malformed 200 with 502', async () => {
+    saveAuthSession(toAuthSession(INITIAL_AUTH));
+    const file = new File([new Uint8Array([0xff, 0xd8, 0xff])], 'ofertas.jpg', {
+      type: 'image/jpg',
+    });
+
+    let extractCalls = 0;
+    let returnMalformed = false;
+    let errorStatusToReturn: number | null = null;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/auth/refresh')) {
+        return new Response(JSON.stringify(ROTATED_AUTH), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/flyer/extract')) {
+        extractCalls += 1;
+        expect(init?.body).toBeInstanceOf(FormData);
+        const formData = init?.body as FormData;
+        const sentFile = formData.get('file');
+        expect(sentFile).toBeInstanceOf(File);
+        expect((sentFile as File).type).toBe('image/jpeg');
+        const headers = new Headers(init?.headers);
+        expect(headers.get('Content-Type')).toBeNull();
+
+        if (extractCalls === 1) {
+          expect(headers.get('Authorization')).toBe('Bearer expired-access-token');
+          return new Response(JSON.stringify({ title: 'Não autorizado', status: 401 }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/problem+json' },
+          });
+        }
+        expect(headers.get('Authorization')).toBe('Bearer fresh-access-token');
+
+        if (errorStatusToReturn !== null) {
+          return new Response(
+            JSON.stringify({
+              title: errorStatusToReturn === 413 ? 'Arquivo grande' : 'Erro',
+              status: errorStatusToReturn,
+              detail: `Erro simulado ${errorStatusToReturn}`,
+            }),
+            {
+              status: errorStatusToReturn,
+              headers: { 'Content-Type': 'application/problem+json' },
+            }
+          );
+        }
+
+        if (returnMalformed) {
+          return new Response(JSON.stringify({ items: [{ extractedPriceBrl: -5 }] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+
+        return new Response(
+          JSON.stringify({
+            modelName: 'gemini-3.8-flash',
+            items: [
+              {
+                extractedProduct: 'Peito de Frango 1kg',
+                extractedPriceBrl: 17.9,
+                extractedUnit: '1 kg',
+                suggestedFoodId: 1,
+                suggestedFoodName: 'Peito de frango sem pele',
+                catalogUnitLabel: '1 kg',
+                confidence: 'HIGH',
+              },
+            ],
+            suggestedCustomPricesBrl: { '1': 17.9 },
+            suggestedPromotionalFoodIds: [1],
+            notes: ['Revise antes de simular.'],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      throw new Error(`Unexpected call: ${url}`);
+    });
+
+    const result = await rendePratoApi.extractFlyerOffers(file);
+    expect(result.modelName).toBe('gemini-3.8-flash');
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0].confidence).toBe('HIGH');
+
+    errorStatusToReturn = 413;
+    await expect(rendePratoApi.extractFlyerOffers(file)).rejects.toMatchObject({
+      kind: 'http',
+      status: 413,
+      detail: 'Erro simulado 413',
+    });
+
+    errorStatusToReturn = 422;
+    await expect(rendePratoApi.extractFlyerOffers(file)).rejects.toMatchObject({
+      kind: 'business',
+      status: 422,
+      detail: 'Erro simulado 422',
+    });
+
+    errorStatusToReturn = 503;
+    await expect(rendePratoApi.extractFlyerOffers(file)).rejects.toMatchObject({
+      kind: 'http',
+      status: 503,
+      detail: 'Erro simulado 503',
+    });
+
+    errorStatusToReturn = null;
+    returnMalformed = true;
+    await expect(rendePratoApi.extractFlyerOffers(file)).rejects.toMatchObject({
+      kind: 'http',
+      status: 502,
+    });
+  });
 });

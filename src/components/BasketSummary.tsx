@@ -1,17 +1,19 @@
-import { useState } from 'react';
 import {
   AlertCircle,
   Bookmark,
   CheckCircle2,
   Flame,
+  History,
   Info,
   PackageCheck,
+  RotateCcw,
   ShieldCheck,
   SlidersHorizontal,
   TrendingUp,
   UtensilsCrossed,
   Wallet,
 } from 'lucide-react';
+import type { ApiError } from '../lib/api-client';
 import {
   GOAL_METADATA,
   formatBrl,
@@ -19,18 +21,28 @@ import {
   formatDecimal1,
   formatGrams,
 } from '../lib/format';
-import type { PlanSimulationResponse } from '../types/api';
+import type { ActivePlanLink } from '../lib/storage';
+import type { PlanSimulationResponse, WeeklyPlanStatus } from '../types/api';
+import { ApiErrorAlert } from './ApiFeedback';
 
 interface BasketSummaryProps {
   result: PlanSimulationResponse;
   appliedSubstitutionsCount?: number;
   accumulatedSavingsBrl?: number;
   pantryItemsCount?: number;
+  activePlan?: ActivePlanLink | null;
+  isSavingPlan?: boolean;
+  isUpdatingPlanStatus?: boolean;
+  planActionError?: ApiError | null;
+  onRetrySavePlan?: () => void;
   onOpenPantryDrawer?: () => void;
   onOpenMealPlan?: () => void;
+  onOpenHistoryPanel?: () => void;
   isMealPlanActive?: boolean;
   onStartNewSimulation?: () => void;
   isAuthenticated?: boolean;
+  onSaveWeekToAccount?: () => void;
+  onTogglePlanStatus?: (nextStatus: WeeklyPlanStatus) => void;
   onRequestAuthToSaveWeek?: () => void;
 }
 
@@ -39,27 +51,43 @@ export function BasketSummary({
   appliedSubstitutionsCount = 0,
   accumulatedSavingsBrl = 0,
   pantryItemsCount = 0,
+  activePlan = null,
+  isSavingPlan = false,
+  isUpdatingPlanStatus = false,
+  planActionError = null,
+  onRetrySavePlan,
   onOpenPantryDrawer,
   onOpenMealPlan,
+  onOpenHistoryPanel,
   isMealPlanActive = false,
   onStartNewSimulation,
   isAuthenticated = false,
+  onSaveWeekToAccount,
+  onTogglePlanStatus,
   onRequestAuthToSaveWeek,
 }: BasketSummaryProps) {
-  const [savedWeekFeedback, setSavedWeekFeedback] = useState(false);
   const goalMeta = GOAL_METADATA[result.goal];
   const budgetUsagePct =
     result.weeklyBudgetBrl > 0
       ? Math.min(100, Math.round((result.estimatedTotalBrl / result.weeklyBudgetBrl) * 100))
       : 0;
   const hitProteinTarget = result.estimatedDailyProteinGrams >= result.targetDailyProteinGrams;
+  const isCompleted = activePlan?.status === 'COMPLETED';
 
   function handleSaveWeekClick() {
     if (!isAuthenticated) {
       onRequestAuthToSaveWeek?.();
       return;
     }
-    setSavedWeekFeedback(true);
+    onSaveWeekToAccount?.();
+  }
+
+  function handleToggleStatusClick() {
+    if (!isAuthenticated) {
+      onRequestAuthToSaveWeek?.();
+      return;
+    }
+    onTogglePlanStatus?.(isCompleted ? 'ACTIVE' : 'COMPLETED');
   }
 
   return (
@@ -82,21 +110,60 @@ export function BasketSummary({
           >
             {goalMeta.label}
           </span>
-          {onRequestAuthToSaveWeek && (
+          {(onRequestAuthToSaveWeek || onSaveWeekToAccount) && !activePlan && (
             <button
               type="button"
+              disabled={isSavingPlan}
               onClick={handleSaveWeekClick}
-              className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-100"
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-100 disabled:opacity-60"
             >
               <Bookmark className="h-3.5 w-3.5" aria-hidden="true" />
-              Salvar semana na conta
+              {isSavingPlan ? 'Salvando semana...' : 'Salvar semana na conta'}
             </button>
+          )}
+          {activePlan && (
+            <>
+              <span className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-900">
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                Salva no histórico ({isCompleted ? 'Concluída' : 'Ativa'})
+              </span>
+              {onTogglePlanStatus && (
+                <button
+                  type="button"
+                  disabled={isUpdatingPlanStatus}
+                  onClick={handleToggleStatusClick}
+                  className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-stone-200 bg-white px-3 py-1.5 text-xs font-semibold text-stone-800 transition hover:bg-stone-50 disabled:opacity-60"
+                >
+                  {isCompleted ? (
+                    <>
+                      <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                      Reabrir semana
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                      Concluir compra
+                    </>
+                  )}
+                </button>
+              )}
+              {onOpenHistoryPanel && (
+                <button
+                  type="button"
+                  onClick={onOpenHistoryPanel}
+                  className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-stone-200 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 transition hover:bg-stone-50"
+                >
+                  <History className="h-3.5 w-3.5" aria-hidden="true" />
+                  Ver histórico
+                </button>
+              )}
+            </>
           )}
           {onOpenPantryDrawer && (
             <button
               type="button"
               onClick={onOpenPantryDrawer}
-              className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-white px-3 py-1 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-50"
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-emerald-200 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-50"
             >
               <PackageCheck className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
               Despensa ({pantryItemsCount})
@@ -107,7 +174,7 @@ export function BasketSummary({
               type="button"
               onClick={onOpenMealPlan}
               aria-pressed={isMealPlanActive}
-              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition ${
+              className={`inline-flex min-h-9 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
                 isMealPlanActive
                   ? 'border-emerald-700 bg-emerald-700 text-white shadow-xs'
                   : 'border-emerald-200 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
@@ -121,7 +188,7 @@ export function BasketSummary({
             <button
               type="button"
               onClick={onStartNewSimulation}
-              className="inline-flex items-center gap-1.5 rounded-full border border-stone-200 bg-white px-3 py-1 text-xs font-semibold text-stone-700 transition hover:bg-stone-50"
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-stone-200 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 transition hover:bg-stone-50"
             >
               <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
               Nova simulação
@@ -130,14 +197,12 @@ export function BasketSummary({
         </div>
       </div>
 
-      {savedWeekFeedback && isAuthenticated && (
-        <div
-          role="status"
-          className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-950"
-        >
-          Sessão autenticada ativa — esta Cesta Semanal já está salva neste aparelho e ficará
-          disponível no histórico em nuvem com o módulo de histórico (FRONT-007).
-        </div>
+      {planActionError && (
+        <ApiErrorAlert
+          error={planActionError}
+          onRetry={onRetrySavePlan}
+          contextLabel="salvar ou atualizar seu Plano Semanal"
+        />
       )}
 
       {accumulatedSavingsBrl > 0 && (
