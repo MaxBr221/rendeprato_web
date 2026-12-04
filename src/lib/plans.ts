@@ -9,12 +9,18 @@ import type { ActivePlanLink, PantryItemEntry } from './storage';
 import type {
   CreateWeeklyPlanRequest,
   GoalType,
+  PantryItemUsedResponse,
   PlanSimulationRequest,
   PlanSimulationResponse,
+  ShareLinkResponse,
+  SharedPlanRecipeResponse,
+  SharedPlanResponse,
   ShoppingBasketItemResponse,
   UserFoodPriceResponse,
   WeeklyPlanDetailResponse,
+  WeeklyPlanItemResponse,
   WeeklyPlanSummaryResponse,
+  WhatsAppExportResponse,
 } from '../types/api';
 
 const VALID_GOALS = new Set<GoalType>([
@@ -251,6 +257,84 @@ export function normalizeWeeklyPlanSummariesResponse(
   return raw;
 }
 
+function isValidPantryUsedEntry(value: unknown): value is PantryItemUsedResponse {
+  return (
+    isPlainRecord(value) &&
+    typeof value.foodId === 'number' &&
+    Number.isInteger(value.foodId) &&
+    value.foodId > 0 &&
+    typeof value.name === 'string' &&
+    typeof value.availableGrams === 'number' &&
+    Number.isFinite(value.availableGrams) &&
+    value.availableGrams > 0
+  );
+}
+
+function isValidPlanItemRecord(value: unknown): value is WeeklyPlanItemResponse {
+  return (
+    isPlainRecord(value) &&
+    typeof value.id === 'number' &&
+    Number.isInteger(value.id) &&
+    value.id > 0 &&
+    typeof value.foodId === 'number' &&
+    Number.isInteger(value.foodId) &&
+    value.foodId > 0 &&
+    typeof value.name === 'string' &&
+    typeof value.marketSection === 'string' &&
+    typeof value.quantity === 'number' &&
+    Number.isFinite(value.quantity) &&
+    typeof value.unitLabel === 'string' &&
+    typeof value.unitPriceBrl === 'number' &&
+    Number.isFinite(value.unitPriceBrl) &&
+    typeof value.totalPriceBrl === 'number' &&
+    Number.isFinite(value.totalPriceBrl) &&
+    typeof value.totalProteinGrams === 'number' &&
+    Number.isFinite(value.totalProteinGrams) &&
+    typeof value.totalCalories === 'number' &&
+    Number.isFinite(value.totalCalories) &&
+    typeof value.checked === 'boolean'
+  );
+}
+
+function isValidSharedRecipe(value: unknown): value is SharedPlanRecipeResponse {
+  if (
+    !isPlainRecord(value) ||
+    typeof value.title !== 'string' ||
+    value.title.trim().length === 0 ||
+    !Array.isArray(value.sections)
+  ) {
+    return false;
+  }
+
+  for (const section of value.sections) {
+    if (
+      !isPlainRecord(section) ||
+      typeof section.title !== 'string' ||
+      typeof section.scheduleLabel !== 'string' ||
+      typeof section.prepMinutes !== 'number' ||
+      !Number.isFinite(section.prepMinutes) ||
+      !Array.isArray(section.ingredients) ||
+      !Array.isArray(section.steps) ||
+      !section.steps.every((step) => typeof step === 'string')
+    ) {
+      return false;
+    }
+    for (const ingredient of section.ingredients) {
+      if (
+        !isPlainRecord(ingredient) ||
+        typeof ingredient.foodId !== 'number' ||
+        !Number.isInteger(ingredient.foodId) ||
+        typeof ingredient.foodName !== 'string' ||
+        typeof ingredient.portionNote !== 'string'
+      ) {
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
 /**
  * Valida o detalhe completo de um Plano Semanal na fronteira HTTP.
  */
@@ -265,28 +349,10 @@ export function normalizeWeeklyPlanDetailResponse(
     typeof obj.targetDailyProteinGrams !== 'number' ||
     typeof obj.estimatedDailyProteinGrams !== 'number' ||
     typeof obj.estimatedDailyCalories !== 'number' ||
-    !Array.isArray(obj.items)
+    !Array.isArray(obj.items) ||
+    !obj.items.every(isValidPlanItemRecord)
   ) {
     return null;
-  }
-  for (const item of obj.items) {
-    if (
-      !isPlainRecord(item) ||
-      typeof item.id !== 'number' ||
-      !Number.isInteger(item.id) ||
-      item.id <= 0 ||
-      typeof item.foodId !== 'number' ||
-      !Number.isInteger(item.foodId) ||
-      item.foodId <= 0 ||
-      typeof item.name !== 'string' ||
-      typeof item.quantity !== 'number' ||
-      typeof item.unitLabel !== 'string' ||
-      typeof item.unitPriceBrl !== 'number' ||
-      typeof item.totalPriceBrl !== 'number' ||
-      typeof item.checked !== 'boolean'
-    ) {
-      return null;
-    }
   }
   return {
     ...(raw as WeeklyPlanDetailResponse),
@@ -294,10 +360,102 @@ export function normalizeWeeklyPlanDetailResponse(
       ? obj.excludedTags.filter((tag): tag is string => typeof tag === 'string')
       : [],
     pantryItemsUsed: Array.isArray(obj.pantryItemsUsed)
-      ? (obj.pantryItemsUsed as WeeklyPlanDetailResponse['pantryItemsUsed'])
+      ? obj.pantryItemsUsed.filter(isValidPantryUsedEntry)
       : [],
     notes: Array.isArray(obj.notes)
       ? obj.notes.filter((note): note is string => typeof note === 'string')
+      : [],
+  };
+}
+
+/**
+ * Valida a resposta JSON do endpoint `POST /api/v1/plans/{planId}/share`.
+ */
+export function normalizeShareLinkResponse(raw: unknown): ShareLinkResponse | null {
+  if (
+    !isPlainRecord(raw) ||
+    typeof raw.shareToken !== 'string' ||
+    raw.shareToken.trim().length === 0 ||
+    typeof raw.headline !== 'string' ||
+    typeof raw.createdAt !== 'string'
+  ) {
+    return null;
+  }
+  return {
+    shareToken: raw.shareToken.trim(),
+    headline: raw.headline,
+    notes: Array.isArray(raw.notes)
+      ? raw.notes.filter((note): note is string => typeof note === 'string')
+      : [],
+    createdAt: raw.createdAt,
+  };
+}
+
+/**
+ * Valida a resposta JSON do endpoint `GET /api/v1/plans/{planId}/export/whatsapp`.
+ */
+export function normalizeWhatsAppExportResponse(
+  raw: unknown
+): WhatsAppExportResponse | null {
+  if (
+    !isPlainRecord(raw) ||
+    typeof raw.headline !== 'string' ||
+    typeof raw.text !== 'string' ||
+    raw.text.trim().length === 0
+  ) {
+    return null;
+  }
+  return {
+    headline: raw.headline,
+    text: raw.text,
+    notes: Array.isArray(raw.notes)
+      ? raw.notes.filter((note): note is string => typeof note === 'string')
+      : [],
+  };
+}
+
+/**
+ * Valida o payload público de Resumo Compartilhado (`GET /api/v1/shared/{shareToken}`).
+ */
+export function normalizeSharedPlanResponse(raw: unknown): SharedPlanResponse | null {
+  if (
+    !isPlainRecord(raw) ||
+    typeof raw.title !== 'string' ||
+    typeof raw.goal !== 'string' ||
+    !VALID_GOALS.has(raw.goal as GoalType) ||
+    typeof raw.headline !== 'string' ||
+    typeof raw.estimatedTotalBrl !== 'number' ||
+    !Number.isFinite(raw.estimatedTotalBrl) ||
+    typeof raw.estimatedDailyProteinGrams !== 'number' ||
+    !Number.isFinite(raw.estimatedDailyProteinGrams) ||
+    typeof raw.estimatedDailyCalories !== 'number' ||
+    !Number.isFinite(raw.estimatedDailyCalories) ||
+    !Array.isArray(raw.items) ||
+    !raw.items.every(isValidPlanItemRecord)
+  ) {
+    return null;
+  }
+
+  if (
+    raw.pantryItemsUsed !== undefined &&
+    (!Array.isArray(raw.pantryItemsUsed) ||
+      !raw.pantryItemsUsed.every(isValidPantryUsedEntry))
+  ) {
+    return null;
+  }
+
+  if (raw.recipe !== undefined && raw.recipe !== null && !isValidSharedRecipe(raw.recipe)) {
+    return null;
+  }
+
+  return {
+    ...(raw as unknown as SharedPlanResponse),
+    pantryItemsUsed: Array.isArray(raw.pantryItemsUsed)
+      ? (raw.pantryItemsUsed as PantryItemUsedResponse[])
+      : [],
+    recipe: raw.recipe ? (raw.recipe as SharedPlanRecipeResponse) : null,
+    notes: Array.isArray(raw.notes)
+      ? raw.notes.filter((note): note is string => typeof note === 'string')
       : [],
   };
 }

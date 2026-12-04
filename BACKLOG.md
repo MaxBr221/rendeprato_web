@@ -30,7 +30,7 @@ Para executar qualquer item seguindo todo o pipeline de engenharia (`setup-matt-
 | ID | Status | Título | Descrição / Entrega | Depende da API |
 | :--- | :--- | :--- | :--- | :--- |
 | `FRONT-008` | `concluido` | Leitor de Encarte de Supermercado (Câmera / Upload) | Fluxo mobile para fotografar/enviar foto do encarte, revisar em tabela os produtos/preços lidos pelo Gemini, corrigir algum valor se quiser e simular com as promoções. | `BACK-009` |
-| `FRONT-009` | `pendente` | Card Visual Compartilhável & Exportação WhatsApp/PDF | Gerador de card visual pronto para Stories/Reels/TikTok ("Minha semana com Xg proteína/dia por R$ Y"), botão de copiar lista formatada para WhatsApp e download PDF. | `BACK-011` |
+| `FRONT-009` | `concluido` | Card Visual Compartilhável & Exportação WhatsApp/PDF | Gerador de card visual pronto para Stories/Reels/TikTok ("Minha semana com Xg proteína/dia por R$ Y"), botão de copiar lista formatada para WhatsApp e download PDF. | `BACK-011` |
 | `FRONT-010` | `pendente` | Modo Mercado Offline-First + Sincronização | Persistir checklist e alterações de preço offline (para corredores de mercado sem sinal) e sincronizar automaticamente com o plano salvo ao reconectar. | `BACK-007` |
 | `FRONT-011` | `pendente` | Modo Família / Múltiplas Pessoas (condicional ao escopo) | Seletor opcional de pessoas/perfis na mesma casa durante a simulação da cesta. | `BACK-010` |
 

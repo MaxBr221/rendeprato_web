@@ -7,6 +7,7 @@ import {
   Info,
   PackageCheck,
   RotateCcw,
+  Share2,
   ShieldCheck,
   SlidersHorizontal,
   TrendingUp,
@@ -38,6 +39,7 @@ interface BasketSummaryProps {
   onOpenPantryDrawer?: () => void;
   onOpenMealPlan?: () => void;
   onOpenHistoryPanel?: () => void;
+  onOpenShareExport?: () => void;
   isMealPlanActive?: boolean;
   onStartNewSimulation?: () => void;
   isAuthenticated?: boolean;
@@ -59,6 +61,7 @@ export function BasketSummary({
   onOpenPantryDrawer,
   onOpenMealPlan,
   onOpenHistoryPanel,
+  onOpenShareExport,
   isMealPlanActive = false,
   onStartNewSimulation,
   isAuthenticated = false,
@@ -182,6 +185,16 @@ export function BasketSummary({
             >
               <UtensilsCrossed className="h-3.5 w-3.5" aria-hidden="true" />
               Ver Cardápio &amp; Marmitas
+            </button>
+          )}
+          {onOpenShareExport && (
+            <button
+              type="button"
+              onClick={onOpenShareExport}
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-emerald-200 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-50"
+            >
+              <Share2 className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+              Compartilhar / Exportar
             </button>
           )}
           {onStartNewSimulation && (

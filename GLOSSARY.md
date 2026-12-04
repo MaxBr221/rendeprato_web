@@ -59,3 +59,11 @@ _Avoid_: Rascunho de compra, pedido fechado
 **Oferta de Encarte**:
 Produto e preço promocional temporário extraídos de um folheto de supermercado e revisados pelo **Usuário**, aplicados para priorizar e precificar aquele alimento na **Cesta Semanal** sem sobrescrever automaticamente os **Preços de Prateleira** salvos na conta.
 _Avoid_: Cupom de desconto, preço fixo de prateleira, tabela definitiva
+
+**Resumo Compartilhado**:
+Visão pública somente leitura de um **Plano Semanal**, publicada por link com token revogável para exibir resumo nutricional, lista por **Setor do Mercado**, **Despensa** e **Cardápio Semanal** sem dados pessoais do **Usuário**.
+_Avoid_: Link de perfil, cesta pública editável, relatório médico
+
+**Card Visual**:
+Cartão gráfico vertical (`9:16`) com o resumo econômico e proteico da **Cesta Semanal** ou do **Plano Semanal** e aviso educativo, preparado para publicação em redes sociais.
+_Avoid_: Captura de tela, banner publicitário, ficha nutricional

@@ -372,3 +372,57 @@ export interface FlyerExtractionResponse {
   suggestedPromotionalFoodIds: number[];
   notes: string[];
 }
+
+export interface ShareLinkResponse {
+  shareToken: string;
+  headline: string;
+  notes: string[];
+  createdAt: string;
+}
+
+export interface WhatsAppExportResponse {
+  headline: string;
+  text: string;
+  notes: string[];
+}
+
+export interface SharedPlanRecipeIngredientResponse {
+  foodId: number;
+  foodName: string;
+  portionNote: string;
+}
+
+export interface SharedPlanRecipeSectionResponse {
+  title: string;
+  scheduleLabel: string;
+  prepMinutes: number;
+  ingredients: SharedPlanRecipeIngredientResponse[];
+  steps: string[];
+}
+
+export interface SharedPlanRecipeResponse {
+  planId: number;
+  mode: string;
+  title: string;
+  summary: string;
+  storageTip: string;
+  modelName: string;
+  cached: boolean;
+  sections: SharedPlanRecipeSectionResponse[];
+  notes: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SharedPlanResponse {
+  title: string;
+  goal: GoalType;
+  headline: string;
+  estimatedTotalBrl: number;
+  estimatedDailyProteinGrams: number;
+  estimatedDailyCalories: number;
+  items: WeeklyPlanItemResponse[];
+  pantryItemsUsed: PantryItemUsedResponse[];
+  recipe: SharedPlanRecipeResponse | null;
+  notes: string[];
+}

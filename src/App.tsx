@@ -27,6 +27,11 @@ import { InstallAppBanner } from './components/InstallAppBanner';
 import { MarketModeList } from './components/MarketModeList';
 import { MealPlanView } from './components/MealPlanView';
 import { PantryDrawer } from './components/PantryDrawer';
+import {
+  ShareExportDrawer,
+  type ShareExportTarget,
+} from './components/ShareExportDrawer';
+import { SharedPlanView } from './components/SharedPlanView';
 import { SimulatorForm } from './components/SimulatorForm';
 import { isApiError, rendePratoApi } from './lib/api-client';
 import { useWeeklyMealPlanQuery } from './lib/api-hooks';
@@ -34,6 +39,10 @@ import { updateAuthSessionUser } from './lib/auth-session';
 import { GOAL_METADATA } from './lib/format';
 import { computeMealPlanSignature } from './lib/meal-plan';
 import { mergePantryUpsert, removePantryById } from './lib/pantry';
+import {
+  clearShareLocation,
+  parseShareTokenFromLocation,
+} from './lib/share-export';
 import type { PantryItemEntry } from './lib/storage';
 import { useAuthSession } from './lib/useAuthSession';
 import { useBasketSession } from './lib/useBasketSession';
@@ -64,6 +73,9 @@ interface NavTabItem {
 export function App() {
   const auth = useAuthSession();
   const session = useBasketSession();
+  const [activeShareToken, setActiveShareToken] = useState<string | null>(() =>
+    parseShareTokenFromLocation()
+  );
   const [activeTab, setActiveTab] = useState<ActiveTab>(() =>
     session.hasInitialSession ? 'market' : 'simulator'
   );
@@ -85,6 +97,13 @@ export function App() {
   const [resumeFlyerAfterAuth, setResumeFlyerAfterAuth] = useState(false);
   const [flyerDrawerWarning, setFlyerDrawerWarning] = useState<string | null>(null);
   const [flyerSimulationActive, setFlyerSimulationActive] = useState(false);
+  const [shareDrawerOpen, setShareDrawerOpen] = useState(false);
+  const [shareHistoryPlanId, setShareHistoryPlanId] = useState<number | null>(null);
+  const [resumeShareAfterAuth, setResumeShareAfterAuth] = useState(false);
+  const closeShareDrawer = useCallback(() => {
+    setShareDrawerOpen(false);
+    setShareHistoryPlanId(null);
+  }, []);
   const closeFlyerDrawer = useCallback(() => {
     setFlyerDrawerWarning(null);
     setFlyerSimulationActive(false);
@@ -146,6 +165,9 @@ export function App() {
     session.clearFlyerOffers();
     session.linkActivePlan(null);
     weeklyPlans.resetHistoryState();
+    setShareDrawerOpen(false);
+    setShareHistoryPlanId(null);
+    setResumeShareAfterAuth(false);
   }, [
     session.clearPantryItems,
     session.clearCustomPrices,
@@ -157,6 +179,9 @@ export function App() {
   resetAccountSessionRef.current = resetAccountSessionState;
 
   useEffect(() => {
+    if (activeShareToken !== null) {
+      return;
+    }
     const userId = auth.user?.id ?? null;
     if (userId === null) {
       syncedUserIdRef.current = null;
@@ -211,7 +236,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [auth.user?.id]);
+  }, [activeShareToken, auth.user?.id]);
 
   function handleUpsertPantryItem(entry: PantryItemEntry) {
     const nextSnapshot = mergePantryUpsert(session.pantryItems, entry);
@@ -324,6 +349,13 @@ export function App() {
       setResumeFlyerAfterAuth(false);
       setFlyerDrawerOpen(true);
     }
+    if (resumeShareAfterAuth) {
+      setResumeShareAfterAuth(false);
+      if (shareHistoryPlanId !== null || session.activeBasket !== null) {
+        setShareDrawerOpen(true);
+      }
+      return;
+    }
     if (pendingVisitorRequest) {
       const requestToRun = pendingVisitorRequest;
       setPendingVisitorRequest(null);
@@ -382,6 +414,19 @@ export function App() {
       (item) => !session.checkedFoodIds.includes(item.foodId)
     ).length
     : 0;
+
+  if (activeShareToken !== null) {
+    return (
+      <SharedPlanView
+        shareToken={activeShareToken}
+        onExitToSimulator={() => {
+          clearShareLocation();
+          setActiveShareToken(null);
+          setActiveTab('simulator');
+        }}
+      />
+    );
+  }
 
   const navTabs: NavTabItem[] = [
     {
@@ -758,6 +803,10 @@ export function App() {
                   }
                   isMealPlanActive={marketViewMode === 'meal-plan'}
                   onOpenHistoryPanel={() => openHistoryDrawer('history')}
+                  onOpenShareExport={() => {
+                    setShareHistoryPlanId(null);
+                    setShareDrawerOpen(true);
+                  }}
                   onStartNewSimulation={() => setActiveTab('simulator')}
                   isAuthenticated={auth.isAuthenticated}
                   onSaveWeekToAccount={() => {
@@ -973,12 +1022,15 @@ export function App() {
           resetAccountSessionState();
           setFlyerDrawerOpen(false);
           setResumeFlyerAfterAuth(false);
+          closeShareDrawer();
+          setResumeShareAfterAuth(false);
           setAuthModalOpen(false);
         }}
         onClose={() => {
           auth.clearAuthError();
           setAuthModalOpen(false);
           setResumeFlyerAfterAuth(false);
+          setResumeShareAfterAuth(false);
         }}
       />
 
@@ -1104,6 +1156,11 @@ export function App() {
         onOpenPlanInMarket={(planId) => weeklyPlans.openPlanInMarket(planId)}
         onDuplicatePlan={(planId) => weeklyPlans.duplicatePlanToMarket(planId)}
         onDeletePlan={(planId) => weeklyPlans.deletePlanFromHistory(planId)}
+        onSharePlan={(planId) => {
+          setHistoryDrawerOpen(false);
+          setShareHistoryPlanId(planId);
+          setShareDrawerOpen(true);
+        }}
         customPricesBrl={session.customPricesBrl}
         remotePriceDetails={foodPricesSync.remotePriceDetails}
         isSyncingPrices={foodPricesSync.isSyncing}
@@ -1114,6 +1171,44 @@ export function App() {
         onRetrySyncPrices={() => {
           void handleSyncCustomPricesNow();
         }}
+      />
+
+      <ShareExportDrawer
+        isOpen={shareDrawerOpen}
+        isAuthenticated={auth.isAuthenticated}
+        target={
+          shareHistoryPlanId !== null
+            ? ({ kind: 'history-plan', planId: shareHistoryPlanId } satisfies ShareExportTarget)
+            : session.activeBasket
+              ? ({
+                  kind: 'active-basket',
+                  basket: session.activeBasket,
+                  savedPlanId: session.activePlan?.planId ?? null,
+                  title: session.activePlan?.title,
+                  accumulatedSavingsBrl: session.accumulatedSavingsBrl,
+                } satisfies ShareExportTarget)
+              : null
+        }
+        shareTokensByPlanId={weeklyPlans.shareTokensByPlanId}
+        isSavingPlan={weeklyPlans.isSavingPlan}
+        savePlanError={weeklyPlans.activePlanError}
+        onSavePlanToUnlock={async () => {
+          const saved = await weeklyPlans.saveActiveBasketToAccount();
+          return saved !== null;
+        }}
+        onRequestAuth={() => {
+          setPendingVisitorRequest(null);
+          setShareDrawerOpen(false);
+          setResumeShareAfterAuth(true);
+          openAuthDialog({
+            tab: 'login',
+            reason:
+              'Entre ou crie sua conta gratuita para salvar a semana, gerar link público e baixar o PDF completo.',
+          });
+        }}
+        onShareTokenCreated={weeklyPlans.registerPlanShareToken}
+        onShareTokenRevoked={weeklyPlans.clearPlanShareToken}
+        onClose={closeShareDrawer}
       />
     </div>
   );

@@ -69,6 +69,9 @@ export function useWeeklyPlans({
     null
   );
   const [busyPlanId, setBusyPlanId] = useState<number | null>(null);
+  const [shareTokensByPlanId, setShareTokensByPlanId] = useState<
+    Record<number, string>
+  >({});
 
   const retryActivePlanRef = useRef<(() => Promise<void>) | null>(null);
   const retryDrawerActionRef = useRef<(() => Promise<void>) | null>(null);
@@ -97,6 +100,7 @@ export function useWeeklyPlans({
       setSelectedPlanDetail(null);
       setLoadingDetailPlanId(null);
       setBusyPlanId(null);
+      setShareTokensByPlanId({});
       setActivePlanError(null);
       retryActivePlanRef.current = null;
       retryDrawerActionRef.current = null;
@@ -117,6 +121,7 @@ export function useWeeklyPlans({
     setSelectedPlanDetail(null);
     setLoadingDetailPlanId(null);
     setBusyPlanId(null);
+    setShareTokensByPlanId({});
     setActivePlanError(null);
     retryActivePlanRef.current = null;
     retryDrawerActionRef.current = null;
@@ -530,6 +535,17 @@ export function useWeeklyPlans({
     [loadSavedPlanIntoSession, onOpenedInMarket]
   );
 
+  const clearPlanShareToken = useCallback((planId: number) => {
+    setShareTokensByPlanId((prev) => {
+      if (!(planId in prev)) {
+        return prev;
+      }
+      const next = { ...prev };
+      delete next[planId];
+      return next;
+    });
+  }, []);
+
   const deletePlanFromHistory = useCallback(
     async (planId: number): Promise<boolean> => {
       if (!isAuthenticatedRef.current) {
@@ -545,6 +561,7 @@ export function useWeeklyPlans({
         }
         setHistorySummaries((prev) => prev.filter((item) => item.id !== planId));
         setSelectedPlanDetail((prev) => (prev?.id === planId ? null : prev));
+        clearPlanShareToken(planId);
         if (activePlanRef.current?.planId === planId) {
           linkActivePlan(null);
         }
@@ -564,7 +581,7 @@ export function useWeeklyPlans({
         }
       }
     },
-    [linkActivePlan]
+    [clearPlanShareToken, linkActivePlan]
   );
 
   const retryDrawerAction = useCallback(async () => {
@@ -574,6 +591,13 @@ export function useWeeklyPlans({
       await loadHistory();
     }
   }, [loadHistory]);
+
+  const registerPlanShareToken = useCallback((planId: number, shareToken: string) => {
+    setShareTokensByPlanId((prev) => ({
+      ...prev,
+      [planId]: shareToken,
+    }));
+  }, []);
 
   return {
     isSavingPlan,
@@ -592,11 +616,14 @@ export function useWeeklyPlans({
     selectedPlanDetail,
     loadingDetailPlanId,
     busyPlanId,
+    shareTokensByPlanId,
     loadHistory,
     loadPlanDetail,
     openPlanInMarket,
     duplicatePlanToMarket,
     deletePlanFromHistory,
     retryDrawerAction,
+    registerPlanShareToken,
+    clearPlanShareToken,
   };
 }

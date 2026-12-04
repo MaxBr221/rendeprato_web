@@ -13,6 +13,8 @@ import type {
   ProblemDetail,
   RefreshTokenRequest,
   RegisterRequest,
+  ShareLinkResponse,
+  SharedPlanResponse,
   UpdatePlanItemMarketRequest,
   UpdateUserProfileRequest,
   UpdateWeeklyPlanStatusRequest,
@@ -25,6 +27,7 @@ import type {
   WeeklyMealPlanResponse,
   WeeklyPlanDetailResponse,
   WeeklyPlanSummaryResponse,
+  WhatsAppExportResponse,
 } from '../types/api';
 import {
   loadAuthSession,
@@ -42,9 +45,12 @@ import {
   normalizeWeeklyMealPlanResponse,
 } from './meal-plan';
 import {
+  normalizeShareLinkResponse,
+  normalizeSharedPlanResponse,
   normalizeUserFoodPricesResponse,
   normalizeWeeklyPlanDetailResponse,
   normalizeWeeklyPlanSummariesResponse,
+  normalizeWhatsAppExportResponse,
 } from './plans';
 import {
   computeCatalogSubstitutions,
@@ -138,7 +144,7 @@ function mergeHeaders(init?: RequestInit): Record<string, string> {
   return Object.fromEntries(merged.entries());
 }
 
-async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+async function performFetch(path: string, init?: RequestInit): Promise<Response> {
   const url = `${getApiBaseUrl()}${path}`;
   let response: Response;
 
@@ -167,11 +173,25 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     });
   }
 
+  return response;
+}
+
+async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await performFetch(path, init);
+
   if (response.status === 204) {
     return undefined as T;
   }
 
-  return (await response.json()) as T;
+  try {
+    return (await response.json()) as T;
+  } catch {
+    throw new ApiError({
+      message: `Resposta JSON inválida recebida de ${path}.`,
+      kind: 'http',
+      status: 502,
+    });
+  }
 }
 
 function withBearer(init: RequestInit | undefined, accessToken: string): RequestInit {
@@ -221,7 +241,9 @@ async function refreshSessionSingleFlight(): Promise<AuthSession> {
   return inFlightRefresh;
 }
 
-async function requestAuthorizedJson<T>(path: string, init?: RequestInit): Promise<T> {
+async function executeAuthorized<T>(
+  operation: (accessToken: string) => Promise<T>
+): Promise<T> {
   const session = loadAuthSession();
   if (!session) {
     throw new ApiError({
@@ -232,14 +254,14 @@ async function requestAuthorizedJson<T>(path: string, init?: RequestInit): Promi
   }
 
   try {
-    return await requestJson<T>(path, withBearer(init, session.accessToken));
+    return await operation(session.accessToken);
   } catch (error) {
     if (!isApiError(error) || error.status !== 401) {
       throw error;
     }
     const refreshed = await refreshSessionSingleFlight();
     try {
-      return await requestJson<T>(path, withBearer(init, refreshed.accessToken));
+      return await operation(refreshed.accessToken);
     } catch (retryError) {
       if (isApiError(retryError) && retryError.status === 401) {
         saveAuthSession(null, { expired: true });
@@ -247,6 +269,43 @@ async function requestAuthorizedJson<T>(path: string, init?: RequestInit): Promi
       throw retryError;
     }
   }
+}
+
+async function requestAuthorizedJson<T>(path: string, init?: RequestInit): Promise<T> {
+  return executeAuthorized((accessToken) =>
+    requestJson<T>(path, withBearer(init, accessToken))
+  );
+}
+
+async function requestAuthorizedPdfBlob(path: string): Promise<Blob> {
+  const response = await executeAuthorized((accessToken) =>
+    performFetch(
+      path,
+      withBearer(
+        {
+          method: 'GET',
+          headers: { Accept: 'application/pdf' },
+        },
+        accessToken
+      )
+    )
+  );
+
+  const blob = await response.blob();
+  const contentType = (
+    blob.type ||
+    response.headers.get('content-type') ||
+    ''
+  ).toLowerCase();
+  const headerPrefix = blob.size >= 5 ? await blob.slice(0, 5).text() : '';
+  if (blob.size === 0 || !contentType.includes('pdf') || headerPrefix !== '%PDF-') {
+    throw new ApiError({
+      message: 'Resposta inválida da API ao baixar o PDF do Plano Semanal.',
+      kind: 'http',
+      status: 502,
+    });
+  }
+  return blob;
 }
 
 export const rendePratoApi = {
@@ -517,6 +576,62 @@ export const rendePratoApi = {
     return requestAuthorizedJson<void>(`/api/v1/plans/${planId}`, {
       method: 'DELETE',
     });
+  },
+
+  async createPlanShare(planId: number): Promise<ShareLinkResponse> {
+    const raw = await requestAuthorizedJson<unknown>(`/api/v1/plans/${planId}/share`, {
+      method: 'POST',
+    });
+    const normalized = normalizeShareLinkResponse(raw);
+    if (!normalized) {
+      throw new ApiError({
+        message: 'Resposta inválida da API ao gerar o link compartilhável.',
+        kind: 'http',
+        status: 502,
+      });
+    }
+    return normalized;
+  },
+
+  revokePlanShare(planId: number): Promise<void> {
+    return requestAuthorizedJson<void>(`/api/v1/plans/${planId}/share`, {
+      method: 'DELETE',
+    });
+  },
+
+  async exportPlanWhatsApp(planId: number): Promise<WhatsAppExportResponse> {
+    const raw = await requestAuthorizedJson<unknown>(
+      `/api/v1/plans/${planId}/export/whatsapp`
+    );
+    const normalized = normalizeWhatsAppExportResponse(raw);
+    if (!normalized) {
+      throw new ApiError({
+        message: 'Resposta inválida da API ao exportar a lista para WhatsApp.',
+        kind: 'http',
+        status: 502,
+      });
+    }
+    return normalized;
+  },
+
+  exportPlanPdf(planId: number): Promise<Blob> {
+    return requestAuthorizedPdfBlob(`/api/v1/plans/${planId}/export/pdf`);
+  },
+
+  async getSharedPlan(shareToken: string): Promise<SharedPlanResponse> {
+    const cleanToken = shareToken.trim();
+    const raw = await requestJson<unknown>(
+      `/api/v1/shared/${encodeURIComponent(cleanToken)}`
+    );
+    const normalized = normalizeSharedPlanResponse(raw);
+    if (!normalized) {
+      throw new ApiError({
+        message: 'Resposta inválida da API ao consultar o Resumo Compartilhado.',
+        kind: 'http',
+        status: 502,
+      });
+    }
+    return normalized;
   },
 
   async extractFlyerOffers(file: File): Promise<FlyerExtractionResponse> {

@@ -1477,4 +1477,295 @@ describe('api-client', () => {
       status: 502,
     });
   });
+
+  it('supports createPlanShare, revokePlanShare, exportPlanWhatsApp, and exportPlanPdf with single-flight 401 refresh and 502 validation', async () => {
+    saveAuthSession(toAuthSession(INITIAL_AUTH));
+    let refreshCount = 0;
+    let pdfCalls = 0;
+    let returnMalformed = false;
+    let returnEmptyPdf = false;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      const headers = new Headers(init?.headers);
+
+      if (url.endsWith('/api/v1/auth/refresh') && method === 'POST') {
+        refreshCount += 1;
+        return new Response(JSON.stringify(ROTATED_AUTH), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      if (url.endsWith('/api/v1/plans/90/share') && method === 'POST') {
+        if (!returnMalformed) {
+          expect(headers.get('Authorization')).toBe('Bearer expired-access-token');
+        } else {
+          expect(headers.get('Authorization')).toBe('Bearer fresh-access-token');
+        }
+        if (returnMalformed) {
+          return new Response(JSON.stringify({ headline: 'Sem token' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            shareToken: 'abc-share-123',
+            headline: 'Minha semana com 130g proteina/dia gastando R$ 120.00',
+            notes: ['Planejamento educativo.'],
+            createdAt: '2026-12-03T10:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (url.endsWith('/api/v1/plans/90/share') && method === 'DELETE') {
+        expect(headers.get('Authorization')).toBe('Bearer fresh-access-token');
+        return new Response(null, { status: 204 });
+      }
+
+      if (url.endsWith('/api/v1/plans/90/export/whatsapp') && method === 'GET') {
+        expect(headers.get('Authorization')).toBe(
+          returnMalformed ? 'Bearer fresh-access-token' : 'Bearer expired-access-token'
+        );
+        if (returnMalformed) {
+          return new Response(JSON.stringify({ headline: 'Sem text' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            headline: 'Minha semana com 130g proteina/dia',
+            text: '*RendePrato*\n[Acougue e Ovos]',
+            notes: ['Aviso educativo.'],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (url.endsWith('/api/v1/plans/90/export/pdf') && method === 'GET') {
+        pdfCalls += 1;
+        expect(headers.get('Accept')).toBe('application/pdf');
+        if (pdfCalls === 1) {
+          expect(headers.get('Authorization')).toBe('Bearer expired-access-token');
+          return new Response(JSON.stringify({ title: 'Nao autorizado', status: 401 }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/problem+json' },
+          });
+        }
+        expect(headers.get('Authorization')).toBe('Bearer fresh-access-token');
+        if (returnEmptyPdf) {
+          return new Response(new Uint8Array(0), {
+            status: 200,
+            headers: { 'Content-Type': 'application/pdf' },
+          });
+        }
+        if (returnMalformed) {
+          return new Response('not-a-pdf-magic-header', {
+            status: 200,
+            headers: { 'Content-Type': 'application/pdf' },
+          });
+        }
+        return new Response(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/pdf' },
+        });
+      }
+
+      throw new Error(`Unexpected call: ${method} ${url}`);
+    });
+
+    const share = await rendePratoApi.createPlanShare(90);
+    expect(share.shareToken).toBe('abc-share-123');
+
+    const whatsapp = await rendePratoApi.exportPlanWhatsApp(90);
+    expect(whatsapp.text).toContain('[Acougue e Ovos]');
+
+    const pdfBlob = await rendePratoApi.exportPlanPdf(90);
+    expect(pdfBlob.size).toBe(8);
+    expect(pdfBlob.type).toBe('application/pdf');
+    expect(await pdfBlob.text()).toBe('%PDF-1.4');
+    expect(refreshCount).toBe(1);
+
+    await expect(rendePratoApi.revokePlanShare(90)).resolves.toBeUndefined();
+
+    returnMalformed = true;
+    await expect(rendePratoApi.createPlanShare(90)).rejects.toMatchObject({
+      kind: 'http',
+      status: 502,
+    });
+    await expect(rendePratoApi.exportPlanWhatsApp(90)).rejects.toMatchObject({
+      kind: 'http',
+      status: 502,
+    });
+    await expect(rendePratoApi.exportPlanPdf(90)).rejects.toMatchObject({
+      kind: 'http',
+      status: 502,
+    });
+    returnEmptyPdf = true;
+    await expect(rendePratoApi.exportPlanPdf(90)).rejects.toMatchObject({
+      kind: 'http',
+      status: 502,
+    });
+  });
+
+  it('fetches public Resumo Compartilhado without authentication, maps 404 when revoked/missing, and rejects malformed JSON, recipe, items, or non-JSON 200 with 502', async () => {
+    window.localStorage.clear();
+    let mode:
+      | 'ok'
+      | 'not-found'
+      | 'malformed'
+      | 'bad-recipe'
+      | 'bad-item-section'
+      | 'non-json' = 'ok';
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      expect(headers.get('Authorization')).toBeNull();
+
+      if (url.endsWith('/api/v1/shared/tok_pub_1')) {
+        if (mode === 'not-found') {
+          return new Response(
+            JSON.stringify({
+              title: 'Não encontrado',
+              status: 404,
+              detail: 'Resumo compartilhado nao encontrado.',
+            }),
+            { status: 404, headers: { 'Content-Type': 'application/problem+json' } }
+          );
+        }
+        if (mode === 'non-json') {
+          return new Response('<html>502</html>', {
+            status: 200,
+            headers: { 'Content-Type': 'text/html' },
+          });
+        }
+        if (mode === 'malformed') {
+          return new Response(JSON.stringify({ title: 'Sem items' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (mode === 'bad-recipe') {
+          return new Response(
+            JSON.stringify({
+              title: 'Semana',
+              goal: 'HIPERTROFIA',
+              headline: 'H',
+              estimatedTotalBrl: 100,
+              estimatedDailyProteinGrams: 120,
+              estimatedDailyCalories: 2000,
+              items: [
+                {
+                  id: 10,
+                  foodId: 1,
+                  name: 'Peito de frango',
+                  category: 'PROTEINA',
+                  marketSection: 'Acougue e Ovos',
+                  quantity: 1,
+                  unitLabel: '1 kg',
+                  unitPriceBrl: 20,
+                  totalPriceBrl: 20,
+                  totalProteinGrams: 300,
+                  totalCalories: 1500,
+                  checked: false,
+                },
+              ],
+              pantryItemsUsed: [],
+              recipe: { title: 'Quebrado', sections: [{}] },
+              notes: [],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (mode === 'bad-item-section') {
+          return new Response(
+            JSON.stringify({
+              title: 'Semana',
+              goal: 'HIPERTROFIA',
+              headline: 'H',
+              estimatedTotalBrl: 100,
+              estimatedDailyProteinGrams: 120,
+              estimatedDailyCalories: 2000,
+              items: [
+                {
+                  id: 10,
+                  foodId: 1,
+                  name: 'Peito de frango',
+                  quantity: 1,
+                  unitLabel: '1 kg',
+                  unitPriceBrl: 20,
+                  totalPriceBrl: 20,
+                  checked: false,
+                },
+              ],
+              pantryItemsUsed: [],
+              recipe: null,
+              notes: [],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            title: 'Semana Publica',
+            goal: 'HIPERTROFIA',
+            headline: 'Minha semana com 130g proteina/dia gastando R$ 110.00',
+            estimatedTotalBrl: 110,
+            estimatedDailyProteinGrams: 130,
+            estimatedDailyCalories: 2100,
+            items: [
+              {
+                id: 10,
+                foodId: 1,
+                name: 'Peito de frango sem pele',
+                category: 'PROTEINA',
+                marketSection: 'Acougue e Ovos',
+                quantity: 2,
+                unitLabel: '1 kg',
+                unitPriceBrl: 21.9,
+                totalPriceBrl: 43.8,
+                totalProteinGrams: 640,
+                totalCalories: 3180,
+                checked: false,
+              },
+            ],
+            pantryItemsUsed: [],
+            recipe: null,
+            notes: ['Planejamento educativo.'],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      throw new Error(`Unexpected call: ${url}`);
+    });
+
+    const shared = await rendePratoApi.getSharedPlan('tok_pub_1');
+    expect(shared.title).toBe('Semana Publica');
+    expect(shared.items).toHaveLength(1);
+
+    mode = 'not-found';
+    await expect(rendePratoApi.getSharedPlan('tok_pub_1')).rejects.toMatchObject({
+      kind: 'http',
+      status: 404,
+    });
+
+    for (const invalidMode of [
+      'malformed',
+      'bad-recipe',
+      'bad-item-section',
+      'non-json',
+    ] as const) {
+      mode = invalidMode;
+      await expect(rendePratoApi.getSharedPlan('tok_pub_1')).rejects.toMatchObject({
+        kind: 'http',
+        status: 502,
+      });
+    }
+  });
 });

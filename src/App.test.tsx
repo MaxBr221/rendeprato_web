@@ -5834,4 +5834,1112 @@ describe('RendePrato App', () => {
     expect(screen.queryByText(/0 preços personalizados/i)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Salvar preços na conta/i })).not.toBeInTheDocument();
   });
+
+  function stubVisualCardCanvasAndBlob(objectUrl: string) {
+    const mockCtx = {
+      fillStyle: '',
+      font: '',
+      createLinearGradient: () => ({ addColorStop: vi.fn() }),
+      fillRect: vi.fn(),
+      beginPath: vi.fn(),
+      roundRect: vi.fn(),
+      fill: vi.fn(),
+      fillText: vi.fn(),
+      measureText: (text: string) => ({ width: text.length * 14 }),
+    } as unknown as CanvasRenderingContext2D;
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(mockCtx);
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((cb, type) => {
+      cb(new Blob(['png-bytes'], { type: type ?? 'image/png' }));
+    });
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+    const createObjectUrlSpy = vi
+      .spyOn(URL, 'createObjectURL')
+      .mockReturnValue(objectUrl);
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, 'revokeObjectURL')
+      .mockImplementation(() => undefined);
+    return { anchorClickSpy, createObjectUrlSpy, revokeObjectUrlSpy };
+  }
+
+  it('opens Compartilhar & Exportar drawer for Visitante keeping 3 tabs, previews Card Visual 9:16, downloads PNG, copies local WhatsApp text with fallback, and manages focus/Escape', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url.includes('/api/v1/foods')) {
+        return new Response(JSON.stringify(MOCK_FOODS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/planner/simulate') && method === 'POST') {
+        return new Response(JSON.stringify(MOCK_SIMULATION), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      throw new Error(`Unexpected call: ${method} ${url}`);
+    });
+
+    const { anchorClickSpy, createObjectUrlSpy, revokeObjectUrlSpy } =
+      stubVisualCardCanvasAndBlob('blob:story-card-1');
+    const writeTextSpy = vi
+      .spyOn(navigator.clipboard, 'writeText')
+      .mockRejectedValueOnce(new Error('Clipboard denied'))
+      .mockResolvedValueOnce(undefined);
+
+    renderApp();
+
+    await user.click(screen.getByRole('button', { name: /Montar cesta da semana/i }));
+    expect(await screen.findByText('Resumo da sua semana')).toBeInTheDocument();
+
+    // Mantém exatamente 3 abas principais na navegação
+    const navButtons = within(
+      screen.getByRole('navigation', { name: /Navegação principal/i })
+    ).getAllByRole('button');
+    expect(navButtons).toHaveLength(3);
+
+    const shareTrigger = screen.getByRole('button', { name: /Compartilhar \/ Exportar/i });
+    await user.click(shareTrigger);
+
+    const drawer = await screen.findByRole('dialog', { name: /Compartilhar & Exportar/i });
+    expect(drawer.contains(document.activeElement)).toBe(true);
+    const preview = within(drawer).getByRole('region', { name: /Prévia do Card Visual/i });
+    expect(preview).toHaveTextContent(/134,2g proteína\/dia gastando R\$\s*124,50/i);
+    expect(preview).toHaveTextContent(/Meta:\s*130g\/dia/i);
+    expect(preview).toHaveTextContent(/Hipertrofia/i);
+    expect(preview).toHaveTextContent(/2\.150 kcal/i);
+    expect(preview).toHaveTextContent(/nutricionista/i);
+
+    await user.click(within(drawer).getByRole('button', { name: /Baixar Card Visual \(PNG\)/i }));
+    await waitFor(() => {
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith('blob:story-card-1');
+    });
+
+    // Primeiro clique com clipboard bloqueado exibe textarea selecionável para cópia manual
+    await user.click(within(drawer).getByRole('button', { name: /Copiar resumo para WhatsApp/i }));
+    const fallbackTextarea = (await within(drawer).findByLabelText(
+      /Texto formatado para copiar manualmente/i
+    )) as HTMLTextAreaElement;
+    expect(fallbackTextarea.value).toContain('[Açougue e Ovos]');
+    expect(fallbackTextarea.value).toContain('[Mercearia]');
+
+    // Segundo clique com clipboard liberado mostra feedback "Copiado!"
+    await user.click(within(drawer).getByRole('button', { name: /Copiar resumo para WhatsApp/i }));
+    await waitFor(() => {
+      expect(writeTextSpy).toHaveBeenCalledTimes(2);
+      expect(within(drawer).getByText(/Copiado!/i)).toBeInTheDocument();
+    });
+
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('dialog', { name: /Compartilhar & Exportar/i })
+      ).not.toBeInTheDocument();
+      expect(document.activeElement).toBe(shareTrigger);
+    });
+  });
+
+  it('invites Visitante to sign in and resumes share drawer, saves week in 1 click, generates/copies/revokes link on demand, exports official WhatsApp, and downloads PDF Blob with retry', async () => {
+    const user = userEvent.setup();
+    const authUser = {
+      id: 301,
+      name: 'Renata Moura',
+      email: 'renata@rendeprato.com.br',
+      role: 'USER' as const,
+      defaultWeeklyBudgetBrl: null,
+      defaultGoal: null,
+      defaultDailyProteinTargetGrams: null,
+      defaultExcludedTags: [],
+      createdAt: '2026-12-03T10:00:00Z',
+    };
+
+    const savedPlan = {
+      id: 90,
+      title: 'Semana Hipertrofia',
+      status: 'ACTIVE' as const,
+      goal: 'HIPERTROFIA' as const,
+      weeklyBudgetBrl: 130,
+      estimatedTotalBrl: 124.5,
+      checkedItemsTotalBrl: 0,
+      remainingBudgetBrl: 5.5,
+      overBudget: false,
+      totalItemsCount: 2,
+      checkedItemsCount: 0,
+      targetDailyProteinGrams: 130,
+      estimatedDailyProteinGrams: 134.2,
+      estimatedDailyCalories: 2150,
+      excludedTags: [],
+      items: [
+        {
+          id: 901,
+          foodId: 1,
+          name: 'Peito de frango sem pele',
+          category: 'PROTEINA' as const,
+          marketSection: 'Acougue e Ovos',
+          quantity: 2,
+          unitLabel: '1 kg',
+          unitPriceBrl: 21.9,
+          totalPriceBrl: 43.8,
+          totalProteinGrams: 640,
+          totalCalories: 3180,
+          checked: false,
+        },
+        {
+          id: 902,
+          foodId: 11,
+          name: 'Arroz branco tipo 1 cru',
+          category: 'CARBOIDRATO' as const,
+          marketSection: 'Mercearia',
+          quantity: 2,
+          unitLabel: 'pacote 1 kg',
+          unitPriceBrl: 6.49,
+          totalPriceBrl: 12.98,
+          totalProteinGrams: 144,
+          totalCalories: 7160,
+          checked: false,
+        },
+      ],
+      pantryItemsUsed: [],
+      notes: [],
+      createdAt: '2026-12-03T10:00:00Z',
+      updatedAt: '2026-12-03T10:00:00Z',
+    };
+
+    let shareCreateCalls = 0;
+    let shareRevokeCalls = 0;
+    let pdfAttempt = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (url.includes('/api/v1/foods')) {
+        return new Response(JSON.stringify(MOCK_FOODS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/planner/simulate') && method === 'POST') {
+        return new Response(JSON.stringify(MOCK_SIMULATION), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/auth/login') && method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            tokenType: 'Bearer',
+            accessToken: 'jwt-renata',
+            refreshToken: 'refresh-renata',
+            expiresInSeconds: 900,
+            user: authUser,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/users/me') && method === 'GET') {
+        return new Response(JSON.stringify(authUser), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/pantry') && method === 'GET') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/food-prices') && method === 'GET') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/plans') && method === 'POST') {
+        return new Response(JSON.stringify(savedPlan), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/plans/90/share') && method === 'POST') {
+        shareCreateCalls += 1;
+        return new Response(
+          JSON.stringify({
+            shareToken: 'tok_semana_90',
+            headline: 'Minha semana com 134.2g proteina/dia gastando R$ 124.50',
+            notes: ['Planejamento educativo.'],
+            createdAt: '2026-12-03T10:05:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/plans/90/share') && method === 'DELETE') {
+        shareRevokeCalls += 1;
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith('/api/v1/plans/90/export/whatsapp') && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            headline: 'Minha semana com 134.2g proteina/dia gastando R$ 124.50',
+            text: '*RendePrato — Semana Hipertrofia*\n[Acougue e Ovos]\n*Roteiro Culinario*',
+            notes: ['Planejamento educativo.'],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/plans/90/export/pdf') && method === 'GET') {
+        pdfAttempt += 1;
+        if (pdfAttempt === 1) {
+          return new Response(
+            JSON.stringify({ title: 'Serviço indisponível', status: 503, detail: 'Falha temporária no PDF.' }),
+            { status: 503, headers: { 'Content-Type': 'application/problem+json' } }
+          );
+        }
+        return new Response(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/pdf' },
+        });
+      }
+
+      throw new Error(`Unexpected call: ${method} ${url}`);
+    });
+
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+    const createObjectUrlSpy = vi
+      .spyOn(URL, 'createObjectURL')
+      .mockReturnValue('blob:plan-90-pdf');
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, 'revokeObjectURL')
+      .mockImplementation(() => undefined);
+    const writeTextSpy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+
+    renderApp();
+
+    await user.click(screen.getByRole('button', { name: /Montar cesta da semana/i }));
+    expect(await screen.findByText('Resumo da sua semana')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Compartilhar \/ Exportar/i }));
+    let drawer = await screen.findByRole('dialog', { name: /Compartilhar & Exportar/i });
+
+    // Visitante vê convite para liberar link público e PDF oficial
+    await user.click(
+      within(drawer).getByRole('button', { name: /Entrar para gerar link público e PDF/i })
+    );
+    const authDialog = await screen.findByRole('dialog');
+    await user.type(within(authDialog).getByLabelText(/E-mail/i), 'renata@rendeprato.com.br');
+    await user.type(within(authDialog).getByLabelText(/Senha/i), 'SenhaRenata123');
+    await user.click(within(authDialog).getByRole('button', { name: /Entrar na conta/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Minha conta: Renata/i })).toBeInTheDocument();
+    });
+
+    // Drawer retoma automaticamente mantendo cesta local ainda não salva
+    drawer = await screen.findByRole('dialog', { name: /Compartilhar & Exportar/i });
+    await user.click(
+      within(drawer).getByRole('button', { name: /Salvar semana e liberar link\/PDF/i })
+    );
+
+    await waitFor(() => {
+      expect(within(drawer).getByRole('button', { name: /Gerar link público/i })).toBeInTheDocument();
+    });
+    expect(shareCreateCalls).toBe(0);
+
+    // Geração explícita sob clique
+    await user.click(within(drawer).getByRole('button', { name: /Gerar link público/i }));
+    const linkInput = (await within(drawer).findByLabelText(
+      /Link público do resumo/i
+    )) as HTMLInputElement;
+    expect(linkInput.value).toContain('/?share=tok_semana_90');
+    expect(shareCreateCalls).toBe(1);
+
+    await user.click(within(drawer).getByRole('button', { name: /Copiar link/i }));
+    await waitFor(() => {
+      expect(writeTextSpy).toHaveBeenCalledWith(expect.stringContaining('/?share=tok_semana_90'));
+    });
+
+    // Fechar e reabrir reaproveita o token em sessão sem duplicar POST
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('dialog', { name: /Compartilhar & Exportar/i })
+      ).not.toBeInTheDocument();
+    });
+    await user.click(screen.getByRole('button', { name: /Compartilhar \/ Exportar/i }));
+    drawer = await screen.findByRole('dialog', { name: /Compartilhar & Exportar/i });
+    expect(
+      (within(drawer).getByLabelText(/Link público do resumo/i) as HTMLInputElement).value
+    ).toContain('/?share=tok_semana_90');
+    expect(shareCreateCalls).toBe(1);
+
+    // Revogação com confirmação inline
+    await user.click(within(drawer).getByRole('button', { name: /Revogar link público/i }));
+    await user.click(within(drawer).getByRole('button', { name: /Confirmar revogação/i }));
+    await waitFor(() => {
+      expect(shareRevokeCalls).toBe(1);
+      expect(within(drawer).queryByLabelText(/Link público do resumo/i)).not.toBeInTheDocument();
+    });
+
+    // Exportação oficial do WhatsApp + link wa.me
+    await user.click(within(drawer).getByRole('button', { name: /Copiar WhatsApp completo/i }));
+    await waitFor(() => {
+      expect(writeTextSpy).toHaveBeenCalledWith(expect.stringContaining('*Roteiro Culinario*'));
+      expect(within(drawer).getByRole('link', { name: /Abrir no WhatsApp/i })).toHaveAttribute(
+        'href',
+        expect.stringContaining('https://wa.me/?text=')
+      );
+    });
+
+    // Download PDF falha com 503 recuperável e depois baixa na tentativa seguinte
+    await user.click(within(drawer).getByRole('button', { name: /Baixar PDF da semana/i }));
+    expect(await within(drawer).findByText(/Falha temporária no PDF\./i)).toBeInTheDocument();
+    await user.click(within(drawer).getByRole('button', { name: /Tentar conectar novamente/i }));
+
+    await waitFor(() => {
+      expect(createObjectUrlSpy).toHaveBeenCalled();
+      expect(anchorClickSpy).toHaveBeenCalled();
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith('blob:plan-90-pdf');
+    });
+  });
+
+  it('opens Compartilhar & Exportar from any saved week in HistoryPricesDrawer without overwriting active Market Mode basket', async () => {
+    const user = userEvent.setup();
+    const authUser = {
+      id: 302,
+      name: 'Bruno Dias',
+      email: 'bruno@rendeprato.com.br',
+      role: 'USER' as const,
+      defaultWeeklyBudgetBrl: null,
+      defaultGoal: null,
+      defaultDailyProteinTargetGrams: null,
+      defaultExcludedTags: [],
+      createdAt: '2026-12-03T10:00:00Z',
+    };
+
+    saveAuthSession(
+      toAuthSession({
+        tokenType: 'Bearer',
+        accessToken: 'jwt-bruno',
+        refreshToken: 'refresh-bruno',
+        expiresInSeconds: 900,
+        user: authUser,
+      })
+    );
+
+    const pastPlanSummary = {
+      id: 77,
+      title: 'Semana Passada Economia',
+      status: 'COMPLETED' as const,
+      goal: 'ECONOMIA_SAUDAVEL' as const,
+      weeklyBudgetBrl: 90,
+      estimatedTotalBrl: 84.5,
+      checkedItemsTotalBrl: 84.5,
+      remainingBudgetBrl: 5.5,
+      overBudget: false,
+      totalItemsCount: 1,
+      checkedItemsCount: 1,
+      createdAt: '2026-11-28T10:00:00Z',
+      updatedAt: '2026-11-29T10:00:00Z',
+    };
+
+    const pastPlanDetail = {
+      ...pastPlanSummary,
+      targetDailyProteinGrams: 80,
+      estimatedDailyProteinGrams: 92.4,
+      estimatedDailyCalories: 1850,
+      excludedTags: [],
+      items: [
+        {
+          id: 771,
+          foodId: 8,
+          name: 'Proteína de soja texturizada',
+          category: 'PROTEINA' as const,
+          marketSection: 'Mercearia',
+          quantity: 3,
+          unitLabel: 'pacote 400g',
+          unitPriceBrl: 7.9,
+          totalPriceBrl: 23.7,
+          totalProteinGrams: 600,
+          totalCalories: 4032,
+          checked: true,
+        },
+      ],
+      pantryItemsUsed: [],
+      notes: [],
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (url.includes('/api/v1/foods')) {
+        return new Response(JSON.stringify(MOCK_FOODS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me') && method === 'GET') {
+        return new Response(JSON.stringify(authUser), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/pantry') && method === 'GET') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/food-prices') && method === 'GET') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/planner/simulate') && method === 'POST') {
+        return new Response(JSON.stringify(MOCK_SIMULATION), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/plans') && method === 'GET') {
+        return new Response(JSON.stringify([pastPlanSummary]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/plans/77') && method === 'GET') {
+        return new Response(JSON.stringify(pastPlanDetail), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/plans/77/export/pdf') && method === 'GET') {
+        return new Response(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/pdf' },
+        });
+      }
+
+      throw new Error(`Unexpected call: ${method} ${url}`);
+    });
+
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    const createObjectUrlSpy = vi
+      .spyOn(URL, 'createObjectURL')
+      .mockReturnValue('blob:plan-77-pdf');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+
+    renderApp();
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Minha conta: Bruno/i })).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /Montar cesta da semana/i }));
+    await user.click(
+      await screen.findByRole('checkbox', { name: /Marcar Peito de frango sem pele no carrinho/i })
+    );
+    expect(screen.getByText(/No carrinho: 1 de 2 itens/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Histórico & Preços/i }));
+    const historyDrawer = await screen.findByRole('dialog', {
+      name: /Histórico & Meus Preços/i,
+    });
+    await user.click(
+      await within(historyDrawer).findByRole('button', {
+        name: /Compartilhar \/ Exportar \(Semana Passada Economia\)/i,
+      })
+    );
+
+    const shareDrawer = await screen.findByRole('dialog', { name: /Compartilhar & Exportar/i });
+    const preview = await within(shareDrawer).findByRole('region', {
+      name: /Prévia do Card Visual/i,
+    });
+    expect(preview).toHaveTextContent(/Semana Passada Economia/i);
+    expect(preview).toHaveTextContent(/92,4g proteína\/dia/i);
+
+    await user.click(within(shareDrawer).getByRole('button', { name: /Baixar PDF da semana/i }));
+    await waitFor(() => {
+      expect(createObjectUrlSpy).toHaveBeenCalled();
+    });
+
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('dialog', { name: /Compartilhar & Exportar/i })
+      ).not.toBeInTheDocument();
+    });
+
+    // A Cesta Semanal e o checklist ativos no Modo Mercado permaneceram intactos
+    expect(screen.getByText(/No carrinho: 1 de 2 itens/i)).toBeInTheDocument();
+    expect(screen.getByText(/Peito de frango sem pele/i)).toBeInTheDocument();
+  });
+
+  it('renders public Resumo Compartilhado on /?share=<token> without auth or PII, including Card Visual PNG, Setor do Mercado list, Despensa, and Cardápio Semanal', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState(null, '', '/?share=tok_publico_1');
+
+    try {
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        const url = String(input);
+        const headers = new Headers(init?.headers);
+        expect(headers.get('Authorization')).toBeNull();
+
+        if (url.endsWith('/api/v1/shared/tok_publico_1')) {
+          return new Response(
+            JSON.stringify({
+              title: 'Semana Hipertrofia Economica',
+              goal: 'HIPERTROFIA',
+              headline: 'Minha semana com 134.2g proteina/dia gastando R$ 118.90',
+              estimatedTotalBrl: 118.9,
+              estimatedDailyProteinGrams: 134.2,
+              estimatedDailyCalories: 2150,
+              items: [
+                {
+                  id: 1,
+                  foodId: 1,
+                  name: 'Peito de frango sem pele',
+                  category: 'PROTEINA',
+                  marketSection: 'Acougue e Ovos',
+                  quantity: 2,
+                  unitLabel: '1 kg',
+                  unitPriceBrl: 21.9,
+                  totalPriceBrl: 43.8,
+                  totalProteinGrams: 640,
+                  totalCalories: 3180,
+                  checked: false,
+                },
+                {
+                  id: 2,
+                  foodId: 11,
+                  name: 'Arroz branco tipo 1 cru',
+                  category: 'CARBOIDRATO',
+                  marketSection: 'Mercearia',
+                  quantity: 2,
+                  unitLabel: 'pacote 1 kg',
+                  unitPriceBrl: 6.49,
+                  totalPriceBrl: 12.98,
+                  totalProteinGrams: 144,
+                  totalCalories: 7160,
+                  checked: false,
+                },
+              ],
+              pantryItemsUsed: [
+                {
+                  foodId: 8,
+                  name: 'Proteína de soja texturizada',
+                  category: 'PROTEINA',
+                  availableGrams: 300,
+                  totalProteinGrams: 150,
+                  totalCalories: 1008,
+                },
+              ],
+              recipe: {
+                planId: 90,
+                mode: 'BATCH_PREP',
+                title: 'Roteiro Prático da Semana',
+                summary: 'Preparo rápido em lote para 5 dias.',
+                storageTip: 'Conservar refrigerado por até 4 dias.',
+                modelName: 'gemini-3.8-flash',
+                cached: true,
+                sections: [
+                  {
+                    title: 'Proteínas base',
+                    scheduleLabel: 'Domingo',
+                    prepMinutes: 35,
+                    ingredients: [
+                      {
+                        foodId: 1,
+                        foodName: 'Peito de frango sem pele',
+                        portionNote: '2 kg temperados',
+                      },
+                    ],
+                    steps: ['Tempere e asse em lotes.', 'Divida em marmitas individuais.'],
+                  },
+                ],
+                notes: [],
+                createdAt: '2026-12-03T10:00:00Z',
+                updatedAt: '2026-12-03T10:00:00Z',
+              },
+              notes: [
+                'Planejamento economico e educativo baseado em valores nutricionais de referencia (nao substitui acompanhamento de nutricionista).',
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+
+        throw new Error(`Unexpected call: ${url}`);
+      });
+
+      const { createObjectUrlSpy, revokeObjectUrlSpy } =
+        stubVisualCardCanvasAndBlob('blob:public-card-png');
+
+      renderApp();
+
+      const preview = await screen.findByRole('region', { name: /Prévia do Card Visual/i });
+      expect(preview).toHaveTextContent(/Semana Hipertrofia Economica/i);
+      expect(preview).toHaveTextContent(/134\.2g proteina\/dia gastando R\$ 118\.90/i);
+
+      // Visão pública não renderiza navegação de conta nem checkboxes de edição
+      expect(screen.queryByRole('button', { name: /Histórico & Preços/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+
+      const shoppingListRegion = screen.getByRole('region', {
+        name: /Lista de compras compartilhada por setor do mercado/i,
+      });
+      expect(within(shoppingListRegion).getByText('Açougue e Ovos')).toBeInTheDocument();
+      expect(within(shoppingListRegion).getByText('Mercearia')).toBeInTheDocument();
+      expect(within(shoppingListRegion).getByText(/Peito de frango sem pele/i)).toBeInTheDocument();
+      expect(screen.getByText(/Proteína de soja texturizada/i)).toBeInTheDocument();
+      expect(screen.getByText(/Roteiro Prático da Semana/i)).toBeInTheDocument();
+      expect(screen.getByText(/Conservar refrigerado por até 4 dias\./i)).toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: /Baixar Card Visual \(PNG\)/i }));
+      await waitFor(() => {
+        expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+        expect(revokeObjectUrlSpy).toHaveBeenCalledWith('blob:public-card-png');
+      });
+    } finally {
+      window.history.replaceState(null, '', '/');
+    }
+  });
+
+  it('handles offline retry and 404 revoked link on /compartilhado/<token> and returns to simulator keeping pre-existing session and basket', async () => {
+    const user = userEvent.setup();
+    const authUser = {
+      id: 401,
+      name: 'Camila Neves',
+      email: 'camila@rendeprato.com.br',
+      role: 'USER' as const,
+      defaultWeeklyBudgetBrl: null,
+      defaultGoal: null,
+      defaultDailyProteinTargetGrams: null,
+      defaultExcludedTags: [],
+      createdAt: '2026-12-03T10:00:00Z',
+    };
+
+    saveAuthSession(
+      toAuthSession({
+        tokenType: 'Bearer',
+        accessToken: 'jwt-camila',
+        refreshToken: 'refresh-camila',
+        expiresInSeconds: 900,
+        user: authUser,
+      })
+    );
+    saveActiveBasketSession({
+      result: MOCK_SIMULATION,
+      weeklyBudgetInput: '130',
+      goal: 'HIPERTROFIA',
+      proteinTargetInput: '130',
+      lastSimulatedCustomPrices: {},
+      customPricesBrl: {},
+      excludedTags: [],
+    });
+
+    window.history.replaceState(null, '', '/compartilhado/tok_revogado_2');
+
+    try {
+      let sharedAttempt = 0;
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.endsWith('/api/v1/shared/tok_revogado_2')) {
+          sharedAttempt += 1;
+          if (sharedAttempt === 1) {
+            throw new TypeError('Failed to fetch');
+          }
+          return new Response(
+            JSON.stringify({
+              title: 'Não encontrado',
+              status: 404,
+              detail: 'Resumo compartilhado nao encontrado.',
+            }),
+            { status: 404, headers: { 'Content-Type': 'application/problem+json' } }
+          );
+        }
+        if (url.includes('/api/v1/foods')) {
+          return new Response(JSON.stringify(MOCK_FOODS), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.endsWith('/api/v1/users/me')) {
+          return new Response(JSON.stringify(authUser), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.endsWith('/api/v1/users/me/pantry')) {
+          return new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.endsWith('/api/v1/users/me/food-prices')) {
+          return new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        throw new Error(`Unexpected call: ${url}`);
+      });
+
+      renderApp();
+
+      // Falha de rede inicial oferece retry
+      expect(await screen.findByRole('alert')).toHaveTextContent(/offline/i);
+      await user.click(screen.getByRole('button', { name: /Tentar conectar novamente/i }));
+
+      // Tentativa seguinte recebe 404 e mostra estado amigável de link revogado/inválido
+      expect(
+        await screen.findByText(/Resumo compartilhado indisponível ou revogado/i)
+      ).toBeInTheDocument();
+
+      await user.click(
+        screen.getByRole('button', { name: /Montar minha própria cesta no RendePrato/i })
+      );
+
+      await waitFor(() => {
+        expect(window.location.search).toBe('');
+        expect(window.location.pathname).toBe('/');
+        expect(screen.getByRole('button', { name: /Minha conta: Camila/i })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /Recalcular cesta da semana/i })).toBeInTheDocument();
+      });
+    } finally {
+      window.history.replaceState(null, '', '/');
+    }
+  });
+
+  it('recovers share and history detail errors with retry, invokes navigator.share on public link, unlinks after Troca Econômica, and renders public view with null recipe or 502 error', async () => {
+    const user = userEvent.setup();
+    const authUser = {
+      id: 405,
+      name: 'Diego Martins',
+      email: 'diego@rendeprato.com.br',
+      role: 'USER' as const,
+      defaultWeeklyBudgetBrl: null,
+      defaultGoal: null,
+      defaultDailyProteinTargetGrams: null,
+      defaultExcludedTags: [],
+      createdAt: '2026-12-03T10:00:00Z',
+    };
+
+    saveAuthSession(
+      toAuthSession({
+        tokenType: 'Bearer',
+        accessToken: 'jwt-diego',
+        refreshToken: 'refresh-diego',
+        expiresInSeconds: 900,
+        user: authUser,
+      })
+    );
+
+    const savedPlan = {
+      id: 95,
+      title: 'Semana Diego',
+      status: 'ACTIVE' as const,
+      goal: 'HIPERTROFIA' as const,
+      weeklyBudgetBrl: 130,
+      estimatedTotalBrl: 124.5,
+      checkedItemsTotalBrl: 0,
+      remainingBudgetBrl: 5.5,
+      overBudget: false,
+      totalItemsCount: 2,
+      checkedItemsCount: 0,
+      targetDailyProteinGrams: 130,
+      estimatedDailyProteinGrams: 134.2,
+      estimatedDailyCalories: 2150,
+      excludedTags: [],
+      items: [
+        {
+          id: 951,
+          foodId: 1,
+          name: 'Peito de frango sem pele',
+          category: 'PROTEINA' as const,
+          marketSection: 'Acougue e Ovos',
+          quantity: 2,
+          unitLabel: '1 kg',
+          unitPriceBrl: 21.9,
+          totalPriceBrl: 43.8,
+          totalProteinGrams: 640,
+          totalCalories: 3180,
+          checked: false,
+        },
+        {
+          id: 952,
+          foodId: 11,
+          name: 'Arroz branco tipo 1 cru',
+          category: 'CARBOIDRATO' as const,
+          marketSection: 'Mercearia',
+          quantity: 2,
+          unitLabel: 'pacote 1 kg',
+          unitPriceBrl: 6.49,
+          totalPriceBrl: 12.98,
+          totalProteinGrams: 144,
+          totalCalories: 7160,
+          checked: false,
+        },
+      ],
+      pantryItemsUsed: [],
+      notes: [],
+      createdAt: '2026-12-03T10:00:00Z',
+      updatedAt: '2026-12-03T10:00:00Z',
+    };
+
+    const historySummary = {
+      id: 88,
+      title: 'Semana Antiga Retry',
+      status: 'COMPLETED' as const,
+      goal: 'ECONOMIA_SAUDAVEL' as const,
+      weeklyBudgetBrl: 100,
+      estimatedTotalBrl: 89,
+      checkedItemsTotalBrl: 89,
+      remainingBudgetBrl: 11,
+      overBudget: false,
+      totalItemsCount: 1,
+      checkedItemsCount: 1,
+      createdAt: '2026-11-20T10:00:00Z',
+      updatedAt: '2026-11-21T10:00:00Z',
+    };
+
+    let shareAttempts = 0;
+    let historyDetailAttempts = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (url.includes('/api/v1/foods')) {
+        return new Response(JSON.stringify(MOCK_FOODS), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me')) {
+        return new Response(JSON.stringify(authUser), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/pantry')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/users/me/food-prices')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/planner/simulate') && method === 'POST') {
+        return new Response(JSON.stringify(MOCK_SIMULATION), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/plans') && method === 'POST') {
+        return new Response(JSON.stringify(savedPlan), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/plans') && method === 'GET') {
+        return new Response(JSON.stringify([historySummary]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/plans/95/share') && method === 'POST') {
+        shareAttempts += 1;
+        if (shareAttempts === 1) {
+          return new Response(
+            JSON.stringify({ title: 'Indisponível', status: 503, detail: 'Tente gerar depois.' }),
+            { status: 503, headers: { 'Content-Type': 'application/problem+json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            shareToken: 'tok_diego_95',
+            headline: 'Minha semana com 134.2g proteina/dia gastando R$ 124.50',
+            notes: ['Planejamento educativo.'],
+            createdAt: '2026-12-03T10:05:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/plans/88') && method === 'GET') {
+        historyDetailAttempts += 1;
+        if (historyDetailAttempts === 1) {
+          return new Response(
+            JSON.stringify({ title: 'Erro interno', status: 500, detail: 'Falha ao buscar plano.' }),
+            { status: 500, headers: { 'Content-Type': 'application/problem+json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            ...historySummary,
+            targetDailyProteinGrams: 80,
+            estimatedDailyProteinGrams: 95,
+            estimatedDailyCalories: 1900,
+            excludedTags: [],
+            items: [savedPlan.items[1]],
+            pantryItemsUsed: [],
+            notes: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/planner/substitutions') && method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            sourceFoodId: 1,
+            options: [
+              {
+                foodId: 8,
+                name: 'Proteína de soja texturizada',
+                category: 'PROTEINA',
+                marketSection: 'MERCEARIA',
+                suggestedQuantity: 2,
+                unitLabel: 'pacote 400g',
+                unitPriceBrl: 7.9,
+                totalPriceBrl: 15.8,
+                totalProteinGrams: 400,
+                totalCalories: 2688,
+                savingsBrl: 28,
+                savingsPct: 64,
+                proteinDeltaGrams: -240,
+                caloriesDelta: -492,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/shared/tok_null_recipe')) {
+        return new Response(
+          JSON.stringify({
+            title: 'Sem Cardápio',
+            goal: 'ECONOMIA_SAUDAVEL',
+            headline: 'Minha semana com 95g proteina/dia gastando R$ 89.00',
+            estimatedTotalBrl: 89,
+            estimatedDailyProteinGrams: 95,
+            estimatedDailyCalories: 1900,
+            items: [savedPlan.items[1]],
+            pantryItemsUsed: [],
+            recipe: null,
+            notes: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/shared/tok_bad_502')) {
+        return new Response(JSON.stringify({ broken: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      throw new Error(`Unexpected call: ${method} ${url}`);
+    });
+
+    const nativeShareSpy = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'share', {
+      configurable: true,
+      value: nativeShareSpy,
+    });
+
+    try {
+      const firstMount = renderApp();
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: /Minha conta: Diego/i })).toBeInTheDocument();
+      });
+
+      await user.click(screen.getByRole('button', { name: /Montar cesta da semana/i }));
+      await user.click(await screen.findByRole('button', { name: /Salvar semana na conta/i }));
+      await waitFor(() => {
+        expect(screen.getByText(/Salva no histórico \(Ativa\)/i)).toBeInTheDocument();
+      });
+
+      // Share link 503 -> Tentar conectar novamente -> Compartilhar link via Web Share API
+      await user.click(screen.getByRole('button', { name: /Compartilhar \/ Exportar/i }));
+      let shareDrawer = await screen.findByRole('dialog', { name: /Compartilhar & Exportar/i });
+      await user.click(within(shareDrawer).getByRole('button', { name: /Gerar link público/i }));
+      expect(await within(shareDrawer).findByText(/Tente gerar depois\./i)).toBeInTheDocument();
+      await user.click(within(shareDrawer).getByRole('button', { name: /Tentar conectar novamente/i }));
+      await waitFor(() => {
+        expect(within(shareDrawer).getByLabelText(/Link público do resumo/i)).toBeInTheDocument();
+      });
+      await user.click(within(shareDrawer).getByRole('button', { name: /Compartilhar link/i }));
+      await waitFor(() => {
+        expect(nativeShareSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            url: expect.stringContaining('/?share=tok_diego_95'),
+          })
+        );
+      });
+      await user.keyboard('{Escape}');
+
+      // Troca Econômica desvincula o Plano Semanal e volta a exigir salvamento para link/PDF
+      await user.click(screen.getAllByRole('button', { name: /Trocar por opção mais barata/i })[0]);
+      await user.click(await screen.findByRole('button', { name: /Trocar por esta/i }));
+      await user.click(screen.getByRole('button', { name: /Compartilhar \/ Exportar/i }));
+      shareDrawer = await screen.findByRole('dialog', { name: /Compartilhar & Exportar/i });
+      expect(
+        within(shareDrawer).getByRole('button', { name: /Salvar semana e liberar link\/PDF/i })
+      ).toBeInTheDocument();
+      await user.keyboard('{Escape}');
+
+      // Histórico: GET /plans/88 falha com 500 e recupera com retry
+      await user.click(screen.getByRole('button', { name: /Histórico & Preços/i }));
+      const historyDrawer = await screen.findByRole('dialog', {
+        name: /Histórico & Meus Preços/i,
+      });
+      await user.click(
+        await within(historyDrawer).findByRole('button', {
+          name: /Compartilhar \/ Exportar \(Semana Antiga Retry\)/i,
+        })
+      );
+      shareDrawer = await screen.findByRole('dialog', { name: /Compartilhar & Exportar/i });
+      expect(await within(shareDrawer).findByText(/Falha ao buscar plano\./i)).toBeInTheDocument();
+      await user.click(
+        within(shareDrawer).getByRole('button', { name: /Tentar conectar novamente/i })
+      );
+      expect(
+        await within(shareDrawer).findByRole('region', { name: /Prévia do Card Visual/i })
+      ).toHaveTextContent(/Semana Antiga Retry/i);
+
+      firstMount.unmount();
+
+      // Resumo público com recipe: null omite Cardápio Semanal
+      window.history.replaceState(null, '', '/?share=tok_null_recipe');
+      const nullRecipeMount = renderApp();
+      expect(
+        await screen.findByRole('region', {
+          name: /Lista de compras compartilhada por setor do mercado/i,
+        })
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole('region', { name: /Cardápio Semanal compartilhado/i })
+      ).not.toBeInTheDocument();
+      nullRecipeMount.unmount();
+
+      // Resumo público com payload inválido 200 mostra erro 502 recuperável
+      window.history.replaceState(null, '', '/?share=tok_bad_502');
+      renderApp();
+      expect(await screen.findByRole('alert')).toHaveTextContent(/502/);
+    } finally {
+      window.history.replaceState(null, '', '/');
+      delete (navigator as unknown as Record<string, unknown>).share;
+    }
+  });
 });
